@@ -1,0 +1,288 @@
+{
+  "rabbit_version": "4",
+  "users": [
+    {
+      "name": "rd",
+      "password": "rd",
+      "tags": [
+        "administrator"
+      ],
+      "limits": {}
+    }
+  ],
+  "vhosts": [
+    {
+      "name": "/"
+    }
+  ],
+  "permissions": [
+    {
+      "user": "rd",
+      "vhost": "/",
+      "configure": ".*",
+      "write": ".*",
+      "read": ".*"
+    }
+  ],
+  "exchanges": [
+    {
+      "name": "reservation.events",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "reservation.events.dlx",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    },
+    {
+      "name": "reservation.events.retry",
+      "vhost": "/",
+      "type": "topic",
+      "durable": true,
+      "auto_delete": false,
+      "internal": false,
+      "arguments": {}
+    }
+  ],
+  "queues": [
+    {
+      "name": "catalog.events",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "reservation.events.dlx",
+        "x-dead-letter-routing-key": "catalog.dead"
+      }
+    },
+    {
+      "name": "catalog.events.retry",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "catalog.events"
+      }
+    },
+    {
+      "name": "catalog.events.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "reservation.events",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "reservation.events.dlx",
+        "x-dead-letter-routing-key": "reservation.dead"
+      }
+    },
+    {
+      "name": "reservation.events.retry",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "reservation.events"
+      }
+    },
+    {
+      "name": "reservation.events.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "payment.events",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "reservation.events.dlx",
+        "x-dead-letter-routing-key": "payment.dead"
+      }
+    },
+    {
+      "name": "payment.events.retry",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "payment.events"
+      }
+    },
+    {
+      "name": "payment.events.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    },
+    {
+      "name": "notification.events",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "reservation.events.dlx",
+        "x-dead-letter-routing-key": "notification.dead"
+      }
+    },
+    {
+      "name": "notification.events.retry",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {
+        "x-dead-letter-exchange": "",
+        "x-dead-letter-routing-key": "notification.events"
+      }
+    },
+    {
+      "name": "notification.events.dlq",
+      "vhost": "/",
+      "durable": true,
+      "auto_delete": false,
+      "arguments": {}
+    }
+  ],
+  "bindings": [
+    {
+      "source": "reservation.events.retry",
+      "vhost": "/",
+      "destination": "catalog.events.retry",
+      "destination_type": "queue",
+      "routing_key": "catalog.retry",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.dlx",
+      "vhost": "/",
+      "destination": "catalog.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "catalog.dead",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.retry",
+      "vhost": "/",
+      "destination": "reservation.events.retry",
+      "destination_type": "queue",
+      "routing_key": "reservation.retry",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.dlx",
+      "vhost": "/",
+      "destination": "reservation.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "reservation.dead",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.retry",
+      "vhost": "/",
+      "destination": "payment.events.retry",
+      "destination_type": "queue",
+      "routing_key": "payment.retry",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.dlx",
+      "vhost": "/",
+      "destination": "payment.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "payment.dead",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.retry",
+      "vhost": "/",
+      "destination": "notification.events.retry",
+      "destination_type": "queue",
+      "routing_key": "notification.retry",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events.dlx",
+      "vhost": "/",
+      "destination": "notification.events.dlq",
+      "destination_type": "queue",
+      "routing_key": "notification.dead",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "reservation.events",
+      "destination_type": "queue",
+      "routing_key": "payment.succeeded",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "reservation.events",
+      "destination_type": "queue",
+      "routing_key": "payment.failed",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "payment.events",
+      "destination_type": "queue",
+      "routing_key": "reservation.held",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "payment.events",
+      "destination_type": "queue",
+      "routing_key": "reservation.expired",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "payment.events",
+      "destination_type": "queue",
+      "routing_key": "reservation.cancelled",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "payment.events",
+      "destination_type": "queue",
+      "routing_key": "payment.refund_requested",
+      "arguments": {}
+    },
+    {
+      "source": "reservation.events",
+      "vhost": "/",
+      "destination": "notification.events",
+      "destination_type": "queue",
+      "routing_key": "#",
+      "arguments": {}
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+name: rd
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - '5433:5432'
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./postgres/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U postgres']
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4-management-alpine
+    ports:
+      - '5672:5672'
+      - '15672:15672'
+    volumes:
+      - rabbitdata:/var/lib/rabbitmq
+      - ./rabbitmq/rabbitmq.conf:/etc/rabbitmq/rabbitmq.conf:ro
+      - ./rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ['CMD', 'rabbitmq-diagnostics', '-q', 'ping']
+      interval: 10s
+      timeout: 10s
+      retries: 10
+
+  # Application services: `docker compose --profile app up`. Dockerfiles arrive with their phases.
+
+  # owned by phase D3a
+  auth:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/auth/Dockerfile}
+    ports: ['3010:3010', '50051:50051']
+    env_file:
+      - {path: ../apps/auth/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D3b
+  catalog:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/catalog/Dockerfile}
+    ports: ['3020:3020', '50052:50052']
+    env_file:
+      - {path: ../apps/catalog/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D5
+  reservation:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/reservation/Dockerfile}
+    ports: ['3030:3030', '50053:50053']
+    env_file:
+      - {path: ../apps/reservation/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D6a
+  payment:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/payment/Dockerfile}
+    ports: ['3040:3040', '50054:50054']
+    env_file:
+      - {path: ../apps/payment/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D4
+  gateway:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/gateway/Dockerfile}
+    ports: ['3000:3000']
+    env_file:
+      - {path: ../apps/gateway/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D4
+  web:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/web/Dockerfile}
+    ports: ['3001:3001']
+    env_file:
+      - {path: ../apps/web/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+  # owned by phase D7b
+  notification:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/notification/Dockerfile}
+    ports: ['3050:3050']
+    env_file:
+      - {path: ../apps/notification/.env.compose, required: false}
+    depends_on:
+      postgres: {condition: service_healthy}
+      rabbitmq: {condition: service_healthy}
+
+volumes:
+  pgdata:
+  rabbitdata:

@@ -1,2 +1,12 @@
 *:Zone.Identifier
 node_modules/
+dist/
+coverage/
+.env
+.env.*
+!.env.example
+**/src/generated/
+.next/
+*.tsbuildinfo
+test-results/
+playwright-report/
