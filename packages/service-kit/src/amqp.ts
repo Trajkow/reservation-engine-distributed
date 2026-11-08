@@ -33,7 +33,9 @@ export function connectAmqp(url: string, opts: {logger?: KitLogger; name?: strin
   });
   connection.on('connect', () => logger.info({}, 'amqp connected'));
   connection.on('disconnect', ({err}) => logger.warn({err: err?.message}, 'amqp disconnected'));
+  connection.on('connectFailed', ({err}) => logger.warn({err: err?.message}, 'amqp connect failed, retrying'));
   const publisher = connection.createChannel({json: false});
+  publisher.on('error', (err: unknown) => logger.error({err: String((err as Error)?.message ?? err)}, 'amqp publisher channel error'));
   return {
     connection,
     publisher,

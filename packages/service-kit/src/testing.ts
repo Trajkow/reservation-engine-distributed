@@ -189,8 +189,8 @@ export function createPgClient(url: string): PgClient {
  * ```ts
  * await resetSchema(process.env.MIGRATE_DATABASE_URL!, 'catalog', {migrate: {cwd: appDir}});
  * ```
- * Without `migrate` only the empty schema is recreated (use it when the test creates its own tables).
- * With `migrate`, runs `prisma migrate deploy --config prisma.config.ts` in `cwd` (needs the app's `prisma` devDependency),
+ * Without `migrate` the empty schema is recreated (use it when the test creates its own tables).
+ * With `migrate` the schema is only dropped and the init migration creates it again; runs `prisma migrate deploy --config prisma.config.ts` in `cwd` (needs the app's `prisma` devDependency),
  * and first clears `public._prisma_migrations` — Prisma keeps its history there, so dropping the schema alone would make
  * `migrate deploy` think everything is already applied.
  */
@@ -205,7 +205,8 @@ export async function resetSchema(
   try {
     for (const s of schemas) {
       await client.query(`DROP SCHEMA IF EXISTS ${quoteIdent(s)} CASCADE`);
-      await client.query(`CREATE SCHEMA ${quoteIdent(s)}`);
+      // With migrations, the init migration creates the schema itself (Prisma emits CREATE SCHEMA).
+      if (!opts.migrate) await client.query(`CREATE SCHEMA ${quoteIdent(s)}`);
     }
     if (opts.migrate) await client.query('DROP TABLE IF EXISTS public._prisma_migrations');
   } finally {

@@ -5,3 +5,5 @@ allowBuilds:
   esbuild: true
   '@bufbuild/buf': true
   protobufjs: false
+  prisma: true
+  '@prisma/engines': true

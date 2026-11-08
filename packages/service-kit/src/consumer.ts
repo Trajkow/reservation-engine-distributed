@@ -161,6 +161,11 @@ export type RunningConsumer = {stop(): Promise<void>};
 export function startConsumer<Tx extends RawTx>(opts: ConsumerOptions<Tx> & {amqp: Amqp; prefetch?: number}): RunningConsumer {
   const queue = opts.queue ?? `${opts.service}.events`;
   const logger = opts.logger ?? noopLogger;
+  if (Object.keys(opts.handlers).length === 0) {
+    // e.g. auth/catalog today: no consumer queue (or nothing to do), so do not consume at all.
+    logger.info({queue}, 'no event handlers registered, not consuming');
+    return {stop: async () => undefined};
+  }
   let handle: ReturnType<typeof createMessageHandler<Tx>>;
   const channel = opts.amqp.connection.createChannel({
     json: false,
@@ -171,6 +176,7 @@ export function startConsumer<Tx extends RawTx>(opts: ConsumerOptions<Tx> & {amq
       });
     },
   });
+  channel.on('error', (err: unknown) => logger.error({queue, err: String((err as Error)?.message ?? err)}, 'consumer channel error'));
   handle = createMessageHandler(opts, channel);
   return {stop: () => channel.close()};
 }
