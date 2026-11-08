@@ -1,0 +1,75 @@
+syntax = "proto3";
+
+package rd.auth.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// auth service (gRPC 50051). Better Auth itself is served over HTTP (3010).
+service AuthService {
+  // Cookie header of the browser request -> session + role. Invalid/expired -> UNAUTHENTICATED.
+  rpc ValidateSession(ValidateSessionRequest) returns (Session);
+  // POST /api/accounts/onboarding. Provider onboarding calls Catalog.CreateProvider first. Errors: ROLE_ALREADY_SET,
+  // SLUG_TAKEN, VALIDATION_FAILED, UPSTREAM_UNAVAILABLE.
+  rpc Onboard(OnboardRequest) returns (rd.common.v1.Actor);
+  // GET /api/accounts/me (the provider part {slug,timeZone} is composed by the gateway from Catalog.GetProvider).
+  rpc GetAccount(GetAccountRequest) returns (Account);
+  // PATCH /api/accounts/me (Consumer only).
+  rpc UpdateProfile(UpdateProfileRequest) returns (Account);
+  // Display names/emails for provider-facing lists (GET /api/provider/reservations). Unknown ids are omitted.
+  rpc GetConsumerNames(GetConsumerNamesRequest) returns (GetConsumerNamesResponse);
+}
+
+message ValidateSessionRequest {
+  string cookie_header = 1;  // raw `Cookie` header
+}
+
+message Session {
+  string user_id = 1;
+  string name = 2;
+  string email = 3;
+  optional rd.common.v1.Role role = 4;  // unset = not onboarded yet
+  optional string provider_id = 5;
+  optional string consumer_id = 6;
+  optional google.protobuf.Timestamp expires_at = 7;
+}
+
+message OnboardRequest {
+  string user_id = 1;
+  rd.common.v1.Role role = 2;     // PROVIDER or CONSUMER
+  optional string slug = 3;       // required for PROVIDER
+  optional string time_zone = 4;  // required for PROVIDER (IANA)
+}
+
+message GetAccountRequest {
+  string user_id = 1;
+}
+
+message ConsumerProfile {
+  optional string date_of_birth = 1;  // "YYYY-MM-DD"
+}
+
+message Account {
+  string user_id = 1;
+  string name = 2;
+  string email = 3;
+  optional rd.common.v1.Role role = 4;
+  optional string provider_id = 5;
+  optional ConsumerProfile consumer = 6;  // set when role = CONSUMER
+}
+
+message UpdateProfileRequest {
+  string user_id = 1;
+  optional string name = 2;
+  optional string date_of_birth = 3;  // "YYYY-MM-DD"
+  bool clear_date_of_birth = 4;       // monolith `dateOfBirth: null`
+}
+
+message GetConsumerNamesRequest {
+  repeated string ids = 1;
+}
+
+message GetConsumerNamesResponse {
+  map<string, string> names = 1;   // consumer id -> display name
+  map<string, string> emails = 2;  // consumer id -> email
+}

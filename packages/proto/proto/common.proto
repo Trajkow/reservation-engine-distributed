@@ -1,0 +1,68 @@
+syntax = "proto3";
+
+package rd.common.v1;
+
+import "google/protobuf/timestamp.proto";
+
+// Conventions (apply to every .proto in this package family):
+//  - Ids are strings (uuid, or the auth user id for providers/consumers).
+//  - Decimals are strings with 2 decimals ("1500.00"); never float.
+//  - Instants are google.protobuf.Timestamp (UTC). Local dates ("2026-12-10") and times of day ("09:30") are strings.
+//  - Nullable scalars are `optional`. Absent = null in the monolith's JSON.
+//  - The caller identity is NOT in request bodies: it travels in gRPC metadata (x-actor-id, x-actor-role, x-tenant-id,
+//    x-correlation-id, x-request-id). Ids in request bodies that duplicate it are validated against it.
+//  - Errors: gRPC status + trailers x-error-code / x-http-status (see @rd/service-kit).
+//  - Evolution is add-only: new fields with new numbers, new RPCs, new messages. Never rename, renumber or remove.
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  PROVIDER = 1;
+  CONSUMER = 2;
+  ADMIN = 3;
+}
+
+enum Currency {
+  CURRENCY_UNSPECIFIED = 0;
+  EUR = 1;
+  MKD = 2;
+}
+
+// Per-service payment mode (also the reservation's snapshot).
+enum PaymentMode {
+  PAYMENT_MODE_UNSPECIFIED = 0;
+  FREE = 1;
+  PAY_ON_SITE = 2;
+  PAY_UPFRONT = 3;
+}
+
+message Money {
+  string amount = 1;  // decimal string, 2 decimals
+  Currency currency = 2;
+}
+
+// Resolved caller (monolith `Actor`).
+message Actor {
+  string user_id = 1;
+  optional Role role = 2;           // unset = signed in but not onboarded
+  optional string provider_id = 3;  // = user_id when role is PROVIDER
+  optional string consumer_id = 4;  // = user_id when role is CONSUMER
+}
+
+message PageRequest {
+  int32 page = 1;       // 1-based; 0 = default (1)
+  int32 page_size = 2;  // 0 = default (20), max 50
+}
+
+message PageInfo {
+  int32 page = 1;
+  int32 page_size = 2;
+  int32 total = 3;
+}
+
+// Half-open instant range [start_at, end_at).
+message TimeRange {
+  google.protobuf.Timestamp start_at = 1;
+  google.protobuf.Timestamp end_at = 2;
+}
+
+message Empty {}

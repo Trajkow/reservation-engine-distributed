@@ -1,0 +1,77 @@
+syntax = "proto3";
+
+package rd.payment.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// payment service (gRPC 50054). The MockPay checkout page and the webhook are HTTP on 3040, not gRPC.
+// Payment rows are RLS-protected: callers set x-tenant-id = the reservation's provider id.
+service PaymentService {
+  // GET /api/reservations/:id/payment. Access: the reservation's consumer or provider (x-actor-*); the gateway has
+  // already checked via Reservation.GetReservation. No payment yet -> NOT_FOUND (gateway: 404 PAYMENT_NOT_READY).
+  rpc GetPaymentForReservation(GetPaymentForReservationRequest) returns (Payment);
+  // Provider-facing ledger (optional UI). provider_id must equal x-actor-id.
+  rpc ListLedger(ListLedgerRequest) returns (ListLedgerResponse);
+}
+
+enum PaymentStatus {
+  PAYMENT_STATUS_UNSPECIFIED = 0;
+  PENDING = 1;
+  SUCCEEDED = 2;
+  FAILED = 3;
+  CANCELLED = 4;
+  REFUNDED = 5;
+}
+
+// Values carry a LEDGER_ prefix (proto enum values are package-scoped); strip it for the DB/JSON name.
+enum LedgerStatus {
+  LEDGER_STATUS_UNSPECIFIED = 0;
+  LEDGER_PENDING = 1;
+  LEDGER_SUCCEEDED = 2;
+  LEDGER_COMPLETED = 3;
+  LEDGER_FAILED = 4;
+  LEDGER_REFUNDED = 5;
+}
+
+message Payment {
+  string id = 1;
+  string reservation_id = 2;
+  PaymentStatus status = 3;
+  string amount = 4;
+  rd.common.v1.Currency currency = 5;
+  optional string checkout_url = 6;  // set while PENDING
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+  // extras
+  string provider_id = 9;
+  string consumer_id = 10;
+  string fee_amount = 11;
+  optional google.protobuf.Timestamp expires_at = 12;
+}
+
+message GetPaymentForReservationRequest {
+  string reservation_id = 1;
+}
+
+message LedgerEntry {
+  string id = 1;
+  string payment_id = 2;
+  string reservation_id = 3;
+  LedgerStatus status = 4;
+  string amount = 5;  // gross
+  string platform_fee = 6;
+  string service_cost = 7;  // amount - platform_fee
+  rd.common.v1.Currency currency = 8;
+  google.protobuf.Timestamp created_at = 9;
+}
+
+message ListLedgerRequest {
+  string provider_id = 1;
+  rd.common.v1.PageRequest page = 2;
+}
+
+message ListLedgerResponse {
+  repeated LedgerEntry items = 1;
+  rd.common.v1.PageInfo page = 2;
+}

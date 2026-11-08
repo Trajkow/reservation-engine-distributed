@@ -1,0 +1,20 @@
+version: v2
+clean: true
+plugins:
+  - local: node_modules/.bin/protoc-gen-ts_proto
+    out: src/generated
+    opt:
+      - nestJs=true
+      - addGrpcMetadata=true
+      - useDate=false
+      - esModuleInterop=true
+      - importSuffix=.js
+      - stringEnums=true
+      - forceLong=number
+      - outputEncodeMethods=false
+      - outputJsonMethods=false
+      - outputPartialMethods=false
+      - outputClientImpl=false
+      - useOptionals=none
+      - oneof=properties
+      - env=node

@@ -1,0 +1,229 @@
+syntax = "proto3";
+
+package rd.reservation.v1;
+
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// reservation service (gRPC 50053). Actor comes from metadata. Mutations that the monolith protected with
+// `Idempotency-Key` carry it as a field (1-100 chars, else IDEMPOTENCY_KEY_REQUIRED).
+service ReservationService {
+  // GET /api/providers/:slug/slots (gateway resolves the slug via Catalog first).
+  rpc GetSlots(GetSlotsRequest) returns (SlotsResponse);
+  // POST /api/providers/:slug/reservations (Consumer)
+  rpc CreateReservation(CreateReservationRequest) returns (ReservationResult);
+  // POST /api/reservations/:id/cancel (Consumer or Provider)
+  rpc CancelReservation(CancelReservationRequest) returns (ReservationResult);
+  // POST /api/reservations/:id/reschedule (Consumer)
+  rpc RescheduleReservation(RescheduleReservationRequest) returns (RescheduleResult);
+  // POST /api/provider/reservations/:id/confirm (Provider). PAY_UPFRONT + PENDING -> PAYMENT_REQUIRED.
+  rpc ConfirmReservation(ProviderReservationActionRequest) returns (Reservation);
+  // POST /api/provider/reservations/:id/no-show (Provider)
+  rpc MarkNoShow(ProviderReservationActionRequest) returns (Reservation);
+  // GET /api/provider/reservations (Provider)
+  rpc ListProviderReservations(ListProviderReservationsRequest) returns (ListProviderReservationsResponse);
+  // GET /api/me/reservations (Consumer)
+  rpc ListConsumerReservations(ListConsumerReservationsRequest) returns (ListConsumerReservationsResponse);
+  // Access: the reservation's consumer, its provider, or ADMIN; else NOT_FOUND. Used by the payment route.
+  rpc GetReservation(GetReservationRequest) returns (Reservation);
+  // POST /api/reservations/:id/rating (Consumer)
+  rpc RateReservation(RateReservationRequest) returns (Rating);
+  // GET /api/providers/:slug/ratings (public)
+  rpc ListRatings(ListRatingsRequest) returns (ListRatingsResponse);
+}
+
+enum ReservationStatus {
+  RESERVATION_STATUS_UNSPECIFIED = 0;
+  PENDING = 1;
+  CONFIRMED = 2;
+  COMPLETED = 3;
+  CANCELLED = 4;
+  EXPIRED = 5;
+  NO_SHOW = 6;
+}
+
+message ReservationServiceRef {
+  string id = 1;
+  string title = 2;
+}
+
+// Monolith `ReservationResponse` (id, providerSlug, status, startAt, endAt, expiresAt, price, currency, services)
+// plus fields the saga and the payment route need. The gateway returns only the monolith fields.
+message Reservation {
+  string id = 1;
+  string provider_slug = 2;
+  ReservationStatus status = 3;
+  google.protobuf.Timestamp start_at = 4;
+  google.protobuf.Timestamp end_at = 5;  // excludes the buffer
+  optional google.protobuf.Timestamp expires_at = 6;
+  string price = 7;
+  rd.common.v1.Currency currency = 8;
+  repeated ReservationServiceRef services = 9;
+  // extras
+  string provider_id = 10;
+  string consumer_id = 11;
+  rd.common.v1.PaymentMode payment_mode = 12;
+  string fee_amount = 13;
+}
+
+// `http_status` is what the monolith returned (201 for create/reschedule, 200 for cancel; replays return the stored
+// status).
+message ReservationResult {
+  int32 http_status = 1;
+  Reservation reservation = 2;
+}
+
+message RescheduleResult {
+  int32 http_status = 1;
+  Reservation cancelled = 2;
+  Reservation created = 3;
+}
+
+// ---- slots
+
+message GetSlotsRequest {
+  string provider_id = 1;
+  repeated string service_ids = 2;
+  string from = 3;         // local date YYYY-MM-DD in `tz`, inclusive
+  string to = 4;           // inclusive, at most 31 days after `from` (RANGE_TOO_LARGE)
+  optional string tz = 5;  // default: provider's time zone
+}
+
+// Rendered in `tz` with offset, exactly as the monolith's JSON (e.g. "2026-12-10T09:00:00+01:00").
+message Slot {
+  string start_at = 1;
+  string end_at = 2;
+}
+
+message SlotsResponse {
+  string provider_tz = 1;
+  string tz = 2;
+  int32 duration_min = 3;
+  int32 buffer_min = 4;
+  repeated Slot slots = 5;
+}
+
+// ---- lifecycle
+
+message CreateReservationRequest {
+  string provider_id = 1;
+  string consumer_id = 2;  // must equal x-actor-id
+  repeated string service_ids = 3;
+  google.protobuf.Timestamp start_at = 4;
+  string idempotency_key = 5;
+}
+
+message CancelReservationRequest {
+  string reservation_id = 1;
+  string idempotency_key = 2;
+  optional string reason = 3;
+}
+
+message RescheduleReservationRequest {
+  string reservation_id = 1;
+  repeated string service_ids = 2;  // empty = same services as the reservation being rescheduled
+  google.protobuf.Timestamp start_at = 3;
+  string idempotency_key = 4;
+}
+
+message ProviderReservationActionRequest {
+  string provider_id = 1;  // must equal x-actor-id
+  string reservation_id = 2;
+}
+
+message GetReservationRequest {
+  string reservation_id = 1;
+}
+
+// ---- lists
+
+message ListProviderReservationsRequest {
+  string provider_id = 1;
+  optional google.protobuf.Timestamp from = 2;  // default now
+  optional google.protobuf.Timestamp to = 3;    // default from + 30 days; max span 93 days
+  repeated ReservationStatus statuses = 4;
+}
+
+// Monolith provider list item. `consumer` {name,email} is filled by the gateway from Auth.GetConsumerNames.
+message ProviderReservationItem {
+  string id = 1;
+  ReservationStatus status = 2;
+  google.protobuf.Timestamp start_at = 3;
+  google.protobuf.Timestamp end_at = 4;
+  optional google.protobuf.Timestamp expires_at = 5;
+  string price = 6;
+  rd.common.v1.Currency currency = 7;
+  repeated ReservationServiceRef services = 8;
+  string consumer_id = 9;
+  rd.common.v1.PaymentMode payment_mode = 10;
+}
+
+message ListProviderReservationsResponse {
+  repeated ProviderReservationItem items = 1;
+}
+
+message ListConsumerReservationsRequest {
+  string consumer_id = 1;                       // must equal x-actor-id
+  optional google.protobuf.Timestamp from = 2;  // default now - 30 days
+  optional google.protobuf.Timestamp to = 3;    // default now + 365 days; max span 400 days
+  repeated ReservationStatus statuses = 4;
+}
+
+message ProviderRef {
+  string slug = 1;
+  string name = 2;
+}
+
+message ConsumerReservationItem {
+  string id = 1;
+  ProviderRef provider = 2;
+  ReservationStatus status = 3;
+  google.protobuf.Timestamp start_at = 4;
+  google.protobuf.Timestamp end_at = 5;
+  optional google.protobuf.Timestamp expires_at = 6;
+  string price = 7;
+  rd.common.v1.Currency currency = 8;
+  repeated ReservationServiceRef services = 9;
+  bool rated = 10;
+  // extras
+  string provider_id = 11;
+  rd.common.v1.PaymentMode payment_mode = 12;
+}
+
+message ListConsumerReservationsResponse {
+  repeated ConsumerReservationItem items = 1;
+}
+
+// ---- ratings
+
+message RateReservationRequest {
+  string reservation_id = 1;
+  string consumer_id = 2;  // must equal x-actor-id
+  int32 score = 3;         // 1..5
+  optional string comment = 4;
+}
+
+message Rating {
+  string reservation_id = 1;
+  int32 score = 2;
+  optional string comment = 3;
+  google.protobuf.Timestamp created_at = 4;
+}
+
+message ListRatingsRequest {
+  string provider_id = 1;
+  rd.common.v1.PageRequest page = 2;
+}
+
+message RatingItem {
+  int32 score = 1;
+  optional string comment = 2;
+  google.protobuf.Timestamp created_at = 3;
+}
+
+message ListRatingsResponse {
+  optional double average = 1;     // unset when there are no ratings; rounded to 2 decimals
+  int32 count = 2;
+  rd.common.v1.PageInfo page = 3;  // page.total is unused (see count)
+  repeated RatingItem items = 4;
+}
