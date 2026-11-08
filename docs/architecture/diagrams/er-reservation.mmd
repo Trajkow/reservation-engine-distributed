@@ -1,0 +1,47 @@
+erDiagram
+  RESERVATION ||--|{ RESERVATION_SERVICE : "booked services (snapshot)"
+  RESERVATION ||--o| RATING : "after COMPLETED"
+  RESERVATION ||--o{ IDEMPOTENCY_KEY : "replay"
+  RESERVATION {
+    uuid id PK
+    string provider_id "text id, no FK across DBs"
+    string consumer_id "text id"
+    tstzrange booking_window "EXCLUDE with provider_id"
+    int buffer_minutes
+    decimal price
+    string currency
+    string status "PENDING, CONFIRMED, COMPLETED, CANCELLED, EXPIRED, NO_SHOW"
+    timestamptz expires_at
+    string payment_mode
+    string fee_id
+    decimal fee_amount "default 0"
+    string provider_slug
+    string provider_name
+  }
+  RESERVATION_SERVICE {
+    uuid id PK
+    uuid reservation_id FK
+    string service_id "text id"
+    string title
+    int duration
+    int buffer_minutes
+    decimal price
+    string currency
+  }
+  RATING {
+    uuid id PK
+    uuid reservation_id FK
+    int score
+    string comment
+  }
+  IDEMPOTENCY_KEY {
+    uuid id PK
+    string provider_id
+    string actor_user_id
+    string operation "CREATE_RESERVATION, CANCEL_RESERVATION"
+    string key
+    string request_hash
+    uuid reservation_id FK
+    int response_status
+    jsonb response_body
+  }

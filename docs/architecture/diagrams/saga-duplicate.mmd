@@ -1,0 +1,14 @@
+sequenceDiagram
+  autonumber
+  participant MQ as RabbitMQ
+  participant RS as reservation потрошувач
+  participant DB as reservation_db
+  MQ-)RS: payment.succeeded (id=X)
+  RS->>DB: BEGIN, INSERT processed_message X ON CONFLICT DO NOTHING
+  DB-->>RS: 1 ред вметнат
+  RS->>DB: handler: PENDING → CONFIRMED, outbox, COMMIT
+  RS-)MQ: ack
+  MQ-)RS: payment.succeeded (id=X) повторно
+  RS->>DB: BEGIN, INSERT processed_message X ON CONFLICT DO NOTHING
+  DB-->>RS: 0 редови, дупликат
+  RS-)MQ: ack без ефект

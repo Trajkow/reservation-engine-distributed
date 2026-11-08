@@ -1,0 +1,47 @@
+erDiagram
+  PROVIDER ||--o{ SERVICE : offers
+  PROVIDER ||--o{ FEE : "platform fee"
+  PROVIDER ||--o{ PROVIDER_SCHEDULE : "weekly hours"
+  PROVIDER ||--o{ PROVIDER_EXCEPTION : "blackouts"
+  PROVIDER {
+    string id PK "= auth user id"
+    string slug UK
+    string display_name
+    string time_zone
+    int cancellation_cutoff_minutes
+    int min_notice_minutes
+    int max_advance_days
+    int pending_hold_minutes
+    bool auto_confirm
+  }
+  FEE {
+    uuid id PK
+    string provider_id FK
+    decimal amount "default 0"
+    string description
+  }
+  SERVICE {
+    uuid id PK
+    string provider_id FK
+    string title
+    decimal price
+    string currency "EUR or MKD"
+    int duration
+    int buffer_minutes
+    string payment_mode "FREE, PAY_ON_SITE, PAY_UPFRONT"
+    timestamptz archived_at
+  }
+  PROVIDER_SCHEDULE {
+    uuid id PK
+    string provider_id FK
+    int day_of_week
+    time start_time
+    time end_time
+  }
+  PROVIDER_EXCEPTION {
+    uuid id PK
+    string provider_id FK
+    timestamptz start_time
+    timestamptz end_time
+    string reason
+  }

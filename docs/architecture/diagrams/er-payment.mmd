@@ -1,0 +1,27 @@
+erDiagram
+  PAYMENT ||--o{ LEDGER : "append only entries"
+  PAYMENT {
+    uuid id PK
+    string provider_id
+    string reservation_id UK "text id"
+    string consumer_id
+    decimal amount
+    string currency
+    decimal fee_amount
+    string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
+    timestamptz expires_at
+    string checkout_ref UK
+  }
+  LEDGER {
+    uuid id PK
+    string provider_id
+    string consumer_id
+    uuid payment_id FK
+    decimal amount "gross"
+    decimal platform_fee
+    decimal service_cost "amount minus platform_fee"
+    string status "PENDING, SUCCEEDED, FAILED, REFUNDED"
+  }
+  WEBHOOK_EVENT {
+    string event_id PK "dedupe of provider webhooks"
+  }

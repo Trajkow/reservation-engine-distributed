@@ -1,0 +1,30 @@
+sequenceDiagram
+  autonumber
+  actor C as Клиент
+  participant GW as gateway
+  participant RS as reservation
+  participant CT as catalog
+  participant MQ as RabbitMQ
+  participant PY as payment
+  participant MP as MockPay
+  C->>GW: POST /api/providers/:slug/reservations (Idempotency-Key)
+  GW->>CT: GetProviderBySlug(slug)
+  GW->>RS: CreateReservation (gRPC, метаподатоци)
+  RS->>CT: GetBookingContext(provider_id, service_ids)
+  CT-->>RS: BookingContext (услуги, правила, fee)
+  Note over RS: Една трансакција: ред PENDING + expires_at,<br/>exclusion constraint, outbox reservation.held
+  RS-->>GW: PENDING
+  GW-->>C: 201 резервација (PENDING)
+  RS-)MQ: reservation.held (outbox relay)
+  MQ-)PY: reservation.held
+  Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount)
+  C->>GW: GET /api/reservations/:id/payment
+  GW->>PY: GetPaymentForReservation
+  PY-->>C: checkout_url
+  C->>MP: отвора checkout, клик Pay
+  MP->>PY: POST /webhooks/mockpay (HMAC)
+  Note over PY: Една трансакција: payment SUCCEEDED,<br/>ledger SUCCEEDED, outbox payment.succeeded
+  PY-)MQ: payment.succeeded
+  MQ-)RS: payment.succeeded
+  Note over RS: PENDING → CONFIRMED + outbox reservation.confirmed
+  RS-)MQ: reservation.confirmed

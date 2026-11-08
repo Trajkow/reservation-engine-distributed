@@ -1,0 +1,12 @@
+flowchart LR
+  ex{{"reservation.events"}}
+  q["svc.events"]
+  h["handler"]
+  rex{{"reservation.events.retry<br/>(key svc.retry)"}}
+  rq["svc.events.retry<br/>TTL по порака: 1 s, 5 s, 25 s"]
+  dlx{{"reservation.events.dlx<br/>(key svc.dead)"}}
+  dlq["svc.events.dlq"]
+  ex --> q --> h
+  h -->|"грешка, обид помал од 3<br/>x-attempt + 1"| rex --> rq
+  rq -->|"истече TTL: default exchange, key svc.events"| q
+  h -->|"грешка по 3 обиди<br/>или невалиден envelope<br/>nack requeue=false"| dlx --> dlq

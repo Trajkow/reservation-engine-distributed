@@ -1,0 +1,45 @@
+erDiagram
+  USER ||--o{ SESSION : has
+  USER ||--o{ ACCOUNT : has
+  USER ||--o| ACCOUNT_ROLE : "one role"
+  USER ||--o| CONSUMER : "if CONSUMER"
+  USER ||--o| ADMIN : "if ADMIN"
+  USER {
+    string id PK
+    string name
+    string email UK
+    bool email_verified
+  }
+  SESSION {
+    string id PK
+    string token UK
+    timestamptz expires_at
+    string user_id FK
+  }
+  ACCOUNT {
+    string id PK
+    string user_id FK
+    string password
+  }
+  ACCOUNT_ROLE {
+    string user_id PK
+    string role "PROVIDER, CONSUMER, ADMIN"
+    timestamptz created_at
+  }
+  CONSUMER {
+    string id PK
+    date date_of_birth
+  }
+  ADMIN {
+    string id PK
+  }
+  OUTBOX {
+    uuid id PK
+    string routing_key
+    jsonb payload
+    timestamptz published_at
+  }
+  PROCESSED_MESSAGE {
+    uuid message_id PK
+    string type
+  }

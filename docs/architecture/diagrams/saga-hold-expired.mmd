@@ -1,0 +1,10 @@
+sequenceDiagram
+  autonumber
+  participant SW as reservation sweeper
+  participant MQ as RabbitMQ
+  participant PY as payment
+  Note over SW: периодично: PENDING со expires_at помал или еднаков на now() → EXPIRED
+  Note over SW: по ред: outbox reservation.expired
+  SW-)MQ: reservation.expired
+  MQ-)PY: reservation.expired
+  Note over PY: payment PENDING → CANCELLED (checkout се затвора)

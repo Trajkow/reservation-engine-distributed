@@ -1,0 +1,23 @@
+sequenceDiagram
+  autonumber
+  actor U as Корисник
+  participant GW as gateway
+  participant AU as auth
+  participant CT as catalog
+  participant MQ as RabbitMQ
+  U->>GW: POST /api/accounts/onboarding (PROVIDER, slug)
+  GW->>AU: Onboard(user_id, PROVIDER, slug, time_zone)
+  AU->>AU: валидација, веќе има улога? ALREADY_ONBOARDED
+  AU->>CT: CreateProvider(user_id, slug, time_zone, name)
+  alt slug е зафатен
+    CT-->>AU: SLUG_TAKEN
+    AU-->>U: грешка, ништо не е запишано
+  else catalog е недостапен
+    CT--xAU: UNAVAILABLE
+    AU-->>U: 503, без ред во account_role
+  else успех
+    CT-->>AU: Provider (+ стандардна провизија 0)
+    Note over AU: Една трансакција: account_role,<br/>outbox account.onboarded
+    AU-->>U: 200 Actor
+    AU-)MQ: account.onboarded
+  end

@@ -1,0 +1,13 @@
+sequenceDiagram
+  autonumber
+  actor C as Клиент
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  Note over PY: сервисот е паднат
+  C->>RS: резервирање (преку gateway)
+  RS-)MQ: reservation.held
+  Note over MQ: пораката чека во payment.events (durable)
+  Note over PY: рестарт
+  MQ-)PY: reservation.held
+  Note over PY: payment PENDING, saga продолжува

@@ -1,0 +1,15 @@
+sequenceDiagram
+  autonumber
+  actor C as Клиент или Давател
+  participant GW as gateway
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  C->>GW: POST /api/reservations/:id/cancel (Idempotency-Key)
+  GW->>RS: CancelReservation
+  Note over RS: CONFIRMED → CANCELLED (рокот важи за клиент),<br/>outbox reservation.cancelled
+  RS-->>C: 200
+  RS-)MQ: reservation.cancelled
+  MQ-)PY: reservation.cancelled
+  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>outbox payment.refunded (CANCELLED)
+  PY-)MQ: payment.refunded

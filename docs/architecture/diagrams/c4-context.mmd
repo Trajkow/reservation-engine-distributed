@@ -1,0 +1,11 @@
+flowchart LR
+  provider["Давател<br/>(Provider)"]
+  consumer["Клиент<br/>(Consumer)"]
+  admin["Администратор<br/>(Admin)"]
+  system["Систем за резервации<br/>(дистрибуиран)"]
+  mockpay["MockPay<br/>симулиран платежен провајдер"]
+  provider -->|"управува со услуги и распоред"| system
+  consumer -->|"резервира и плаќа"| system
+  admin -->|"администрација"| system
+  system -->|"checkout"| mockpay
+  mockpay -->|"webhook (HMAC)"| system

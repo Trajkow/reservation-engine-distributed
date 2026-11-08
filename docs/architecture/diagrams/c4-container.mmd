@@ -1,0 +1,40 @@
+flowchart TB
+  browser["Прелистувач"]
+  subgraph entry["Влез"]
+    web["web<br/>Next.js :3001"]
+    gateway["gateway<br/>NestJS :3000<br/>REST во gRPC"]
+  end
+  subgraph svc["Сервиси (NestJS)"]
+    auth["auth<br/>HTTP :3010, gRPC :50051"]
+    catalog["catalog<br/>HTTP :3020, gRPC :50052"]
+    reservation["reservation<br/>HTTP :3030, gRPC :50053"]
+    payment["payment<br/>HTTP :3040, gRPC :50054<br/>+ MockPay"]
+    notification["notification<br/>HTTP :3050<br/>(опционален)"]
+  end
+  mq[("RabbitMQ<br/>exchange reservation.events")]
+  subgraph pg["PostgreSQL 16 (една инстанца, :5433 на хост)"]
+    authdb[("auth_db")]
+    catdb[("catalog_db")]
+    resdb[("reservation_db")]
+    paydb[("payment_db")]
+    notdb[("notification_db")]
+  end
+  browser -->|"HTTP"| web
+  web -->|"REST /api/*"| gateway
+  gateway -->|"HTTP proxy /api/auth/*"| auth
+  gateway -->|"gRPC"| auth
+  gateway -->|"gRPC"| catalog
+  gateway -->|"gRPC"| reservation
+  gateway -->|"gRPC"| payment
+  reservation -->|"gRPC GetBookingContext"| catalog
+  auth -->|"gRPC CreateProvider"| catalog
+  auth --> authdb
+  catalog --> catdb
+  reservation --> resdb
+  payment --> paydb
+  notification --> notdb
+  auth -.->|"account.onboarded"| mq
+  reservation <-.->|"reservation.* / payment.*"| mq
+  payment <-.->|"payment.* / reservation.*"| mq
+  mq -.->|"сите настани"| notification
+  browser -->|"checkout страница"| payment

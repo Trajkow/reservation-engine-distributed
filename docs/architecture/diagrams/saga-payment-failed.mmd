@@ -1,0 +1,16 @@
+sequenceDiagram
+  autonumber
+  actor C as Клиент
+  participant MP as MockPay
+  participant PY as payment
+  participant MQ as RabbitMQ
+  participant RS as reservation
+  C->>MP: клик Decline
+  MP->>PY: webhook outcome=failed (HMAC)
+  Note over PY: payment FAILED, ledger FAILED,<br/>outbox payment.failed
+  PY-)MQ: payment.failed
+  MQ-)RS: payment.failed
+  Note over RS: PENDING → CANCELLED (cancelledBy SYSTEM),<br/>термин слободен, outbox reservation.cancelled
+  RS-)MQ: reservation.cancelled
+  MQ-)PY: reservation.cancelled
+  Note over PY: payment е веќе FAILED, нема ефект

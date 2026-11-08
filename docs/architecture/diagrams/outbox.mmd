@@ -1,0 +1,16 @@
+sequenceDiagram
+  autonumber
+  participant H as handler или API
+  participant DB as база на сервисот
+  participant R as OutboxRelay
+  participant MQ as RabbitMQ
+  H->>DB: BEGIN
+  H->>DB: промена на податок (на пр. reservation PENDING)
+  H->>DB: INSERT outbox (routing_key, payload)
+  H->>DB: COMMIT
+  loop на секои OUTBOX_POLL_MS (1 s)
+    R->>DB: SELECT необјавени FOR UPDATE SKIP LOCKED LIMIT 50
+    R->>MQ: publish (persistent, messageId, confirm)
+    MQ-->>R: потврда
+    R->>DB: UPDATE published_at = now()
+  end

@@ -1,0 +1,9 @@
+stateDiagram-v2
+  [*] --> PENDING: reservation.held
+  PENDING --> SUCCEEDED: webhook succeeded
+  PENDING --> FAILED: webhook failed
+  PENDING --> CANCELLED: reservation.expired или reservation.cancelled
+  SUCCEEDED --> REFUNDED: payment.refund_requested или откажување
+  FAILED --> [*]
+  CANCELLED --> [*]
+  REFUNDED --> [*]

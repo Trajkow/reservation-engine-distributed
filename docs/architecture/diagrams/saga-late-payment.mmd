@@ -1,0 +1,13 @@
+sequenceDiagram
+  autonumber
+  participant PY as payment
+  participant MQ as RabbitMQ
+  participant RS as reservation
+  Note over RS: резервација EXPIRED
+  PY-)MQ: payment.succeeded
+  MQ-)RS: payment.succeeded
+  Note over RS: статусот е EXPIRED, нема промена,<br/>outbox payment.refund_requested (LATE_PAYMENT)
+  RS-)MQ: payment.refund_requested
+  MQ-)PY: payment.refund_requested
+  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  PY-)MQ: payment.refunded

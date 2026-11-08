@@ -1,0 +1,13 @@
+stateDiagram-v2
+  [*] --> PENDING: create (PAY_UPFRONT секогаш, инаку ако auto_confirm=false)
+  [*] --> CONFIRMED: create (auto_confirm=true и не PAY_UPFRONT)
+  PENDING --> CONFIRMED: payment.succeeded или потврда од давател
+  PENDING --> EXPIRED: expires_at помал или еднаков на now()
+  PENDING --> CANCELLED: откажување или payment.failed
+  CONFIRMED --> COMPLETED: прозорецот почнал
+  CONFIRMED --> NO_SHOW: прозорецот почнал
+  CONFIRMED --> CANCELLED: пред рокот за откажување
+  COMPLETED --> [*]
+  CANCELLED --> [*]
+  EXPIRED --> [*]
+  NO_SHOW --> [*]
