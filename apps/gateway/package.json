@@ -1,0 +1,39 @@
+{
+  "name": "@rd/gateway",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nest start --watch --exec \"node --env-file=.env\"",
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "lint": "oxlint src test",
+    "test": "vitest run --passWithNoTests",
+    "test:e2e": "vitest run --config vitest.config.e2e.ts --passWithNoTests"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.4.0",
+    "@nestjs/core": "^12.4.0",
+    "@nestjs/platform-express": "^12.4.0",
+    "@nestjs/throttler": "^6.7.1",
+    "@rd/contracts": "workspace:*",
+    "@rd/proto": "workspace:*",
+    "@rd/service-kit": "workspace:*",
+    "cookie": "^1.0.2",
+    "http-proxy-middleware": "^3.0.5",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@grpc/grpc-js": "^1.14.7",
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/testing": "^12.0.1",
+    "@types/express": "^5.0.0",
+    "@types/node": "^24",
+    "@types/supertest": "^7.0.0",
+    "supertest": "^7.0.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.2"
+  }
+}
