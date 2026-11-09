@@ -1,13 +1,15 @@
 # Дистрибуиран систем за онлајн резервации на термини: архитектура
 
-*Студент: [Име Презиме, индекс] · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: финална (D1b)*
+*Студент: [Име Презиме, индекс] · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: финална (D8)*
 
-> **Статус на документот.** Финална верзија за фаза 2. Контрактите се преземени од вистинските датотеки во
-> репозиториумот: `.proto` извадоците од `packages/proto` (целите датотеки се во [прилогот](prilog-proto.md)),
-> шемите и примерите на настаните од `@rd/contracts`, а топологијата на RabbitMQ од
-> `infra/rabbitmq/definitions.json`. Табелите по сервис следат од плановите на сервисите (сервисите се градат
-> паралелно со овој документ); проверка против конечните Prisma шеми е предвидена во D8. Доказот дека готовите
-> решенија се инсталирани е во 12.3.
+> **Статус на документот.** Финална верзија (D8), усогласена со имплементираниот систем. Контрактите се преземени
+> од вистинските датотеки во репозиториумот: `.proto` извадоците од `packages/proto` (целите датотеки се во
+> [прилогот](prilog-proto.md)), шемите и примерите на настаните од `@rd/contracts`, топологијата на RabbitMQ од
+> `infra/rabbitmq/definitions.json`, а табелите и ER дијаграмите во 5.3 се проверени против
+> `apps/*/prisma/schema.prisma` и `0001_init/migration.sql`. Секое тврдење е поврзано со код, тест или скрипта за
+> демонстрација. Делот 14.1 покажува што е имплементирано наспроти планирано, а 15 ги наведува ограничувањата и
+> идната работа. Мерењата (6.4 и 6.5) се повторливи со по една команда (`pnpm bench`, `pnpm bench:latency`).
+> Доказот дека готовите решенија се инсталирани е во 12.3.
 
 Дијаграмите се во **Mermaid** (се прикажуваат директно на GitHub); копии како посебни датотеки има во
 `docs/architecture/diagrams/*.mmd`. Технички идентификатори (имиња на сервиси, routing keys, табели, RPC) се
@@ -23,6 +25,7 @@
 | er-catalog | `diagrams/er-catalog.mmd` | 5.3 |
 | er-reservation | `diagrams/er-reservation.mmd` | 5.3 |
 | er-payment | `diagrams/er-payment.mmd` | 5.3 |
+| er-notification | `diagrams/er-notification.mmd` | 5.3 |
 | rabbitmq-topology | `diagrams/rabbitmq-topology.mmd` | 6.2 |
 | retry-dlq | `diagrams/retry-dlq.mmd` | 6.2 |
 | saga-happy | `diagrams/saga-happy.mmd` | 7.3 |
@@ -39,6 +42,7 @@
 | outbox | `diagrams/outbox.mmd` | 8.1 |
 | saga-out-of-order | `diagrams/saga-out-of-order.mmd` | 8.5 |
 | deployment | `diagrams/deployment.mmd` | 11.2 |
+| replicas | `diagrams/replicas.mmd` | 11.3 |
 
 Секој дијаграм е наведен во текстот на означениот дел.
 
@@ -125,7 +129,7 @@ Next.js). Таа веќе има: најава и сесии (Better Auth), да
 | F9 | Давателот потврдува (`PENDING → CONFIRMED`) и означува `NO_SHOW`; завршените резервации стануваат `COMPLETED` | Давател |
 | F10 | Оценки (1 до 5, еднаш по `COMPLETED`) и јавен список на оценки | Клиент |
 | F11 | Враќање на пари (refund) при задоцнето плаќање и при откажување на платена резервација | систем |
-| F12 | Известувања за настаните од saga-та (опционален сервис) | систем |
+| F12 | Известувања за настаните од saga-та (сервис `notification`) | систем |
 
 ### 2.2 Нефункционални барања
 
@@ -178,9 +182,9 @@ flowchart TB
   subgraph svc["Сервиси (NestJS)"]
     auth["auth<br/>HTTP :3010, gRPC :50051"]
     catalog["catalog<br/>HTTP :3020, gRPC :50052"]
-    reservation["reservation<br/>HTTP :3030, gRPC :50053"]
+    reservation["reservation (2 реплики)<br/>HTTP :3030, gRPC :50053"]
     payment["payment<br/>HTTP :3040, gRPC :50054<br/>+ MockPay"]
-    notification["notification<br/>HTTP :3050<br/>(опционален)"]
+    notification["notification<br/>HTTP :3050"]
   end
   mq[("RabbitMQ<br/>exchange reservation.events")]
   subgraph pg["PostgreSQL 16 (една инстанца, :5433 на хост)"]
@@ -267,6 +271,9 @@ flowchart TB
 | PostgreSQL | 5433 на хост (5432 во контејнер) | нема |
 | RabbitMQ | 5672 (AMQP), 15672 (UI) | нема |
 
+Со две реплики на `reservation` (11.3) портите 3030 и 50053 не се објавуваат на хостот (две реплики не можат да
+делат иста порта на хостот); `gateway` му пристапува преку Compose мрежата како `reservation:50053`.
+
 ### 4.1 `gateway`
 
 **Одговорност.** Единствена влезна точка за прелистувачот. Нема бизнис логика и нема база.
@@ -276,12 +283,18 @@ flowchart TB
   прифатен тест.
 - Ги проксира `/api/auth/*` до `auth` (HTTP, `http-proxy-middleware`), зачувувајќи `Cookie`/`Set-Cookie`.
 - Валидира сесија за секоја рута што бара корисник преку `Auth.ValidateSession(cookie)`; позитивен резултат се
-  кешира 30 s во меморија, негативен не; при одјава записот се брише.
+  кешира 30 s во меморија само ако сесијата **веќе има улога** ([`session.service.ts`](../../apps/gateway/src/auth/session.service.ts)):
+  сметка што уште не поминала onboarding не се кешира, за првото барање по onboarding веднаш да ја види новата
+  улога (грешка пронајдена при интеграцијата; тест `a session without a role (not onboarded yet) is not cached` во [`gateway.e2e-spec.ts`](../../apps/gateway/test/gateway.e2e-spec.ts)); негативен резултат не се кешира; при одјава
+  записот се брише.
 - Го валидира обликот на барањето (zod DTO од монолитот), го преведува HTTP во gRPC и gRPC грешка назад во HTTP.
 - Генерира `x-request-id` и `x-correlation-id`, ги испраќа како gRPC метаподатоци и `X-Request-Id` го враќа во
   одговорот.
-- Rate limiting (`@nestjs/throttler`), CORS за `FRONTEND_ORIGIN`, безбедносни заглавија, ограничување на големина
-  на тело.
+- Rate limiting (`@nestjs/throttler`, [`rate-limit.ts`](../../apps/gateway/src/rate-limit.ts)), CORS за
+  `FRONTEND_ORIGIN`, безбедносни заглавија, ограничување на големина на тело. Лимити по минута: креирање,
+  откажување и преместување на резервација 10 по сметка (се бројат и одбиените барања, на пр. `409`, затоа
+  `scripts/demo/race.sh` чека чист прозорец), јавно пребарување слотови 60 по IP, onboarding и оценки 5, останато
+  120. Бројачите се во меморија по инстанца.
 - Рути со `slug` (`/api/providers/:slug/...`): прво `Catalog.GetProviderBySlug`, потоа повик до сервисот-сопственик
   со `provider_id` и `x-tenant-id`.
 - Слободни `slug` рути: преведувањето `slug` → `provider_id` се кешира 60 s во меморија (slug-овите не се менуваат).
@@ -400,10 +413,19 @@ context“ за `reservation`.
   резервацијата е најстриктниот од избраните услуги (`PAY_UPFRONT`, па `PAY_ON_SITE`, па `FREE`).
 - **Правило за статус при креирање:** `PAY_UPFRONT` е секогаш `PENDING` (со `expires_at`), без оглед на
   `auto_confirm`; во останатите режими важи `auto_confirm`.
+- **Нема поставена провизија = 0.** Ако `catalog` нема провизија за давателот, `reservation` смета `fee_amount = 0.00`,
+  во базата `fee_id` е `NULL`, а `reservation.held` носи `feeId` од нули (`00000000-0000-0000-0000-000000000000`)
+  како placeholder, бидејќи шемата на настанот бара непразен `feeId` (тест во `apps/reservation/test`).
+- **Заклучување пред exclusion constraint.** Пред `INSERT` во табелата со constraint-от, `reservation` зема
+  `pg_advisory_xact_lock` по давател ([`reservation.repository.ts`](../../apps/reservation/src/infrastructure/reservation.repository.ts)):
+  без него истовремени вметнувања предизвикуваа заглавувања на заклучувања. Constraint-от останува последна
+  заштита; губитниците најчесто добиваат `SLOT_UNAVAILABLE` наместо `SLOT_TAKEN` (двата се `409`).
 - **Sweeper** (`@nestjs/schedule`): `PENDING` со поминат `expires_at` → `EXPIRED` (+ `reservation.expired`),
   `CONFIRMED` со завршен прозорец → `COMPLETED`, дневно чистење на стари идемпотентни клучеви.
-- **Скалирање.** До D7a работи една инстанца со sweeper. Подоцна: повеќе реплики, sweeper под Postgres advisory
-  lock. Outbox relay е безбеден за повеќе реплики (`FOR UPDATE SKIP LOCKED`).
+- **Скалирање.** Работи во **две реплики** (`deploy.replicas: ${RESERVATION_REPLICAS:-2}` во
+  [`infra/docker-compose.yml`](../../infra/docker-compose.yml)). Сервисот е без состојба; outbox relay е безбеден за
+  повеќе реплики (`FOR UPDATE SKIP LOCKED`), а sweeper-от и дневното чистење работат под `pg_try_advisory_xact_lock`,
+  па во еден тик работи само една реплика ([`sweeper.ts`](../../apps/reservation/src/sweeper.ts)). Детали и доказ: 11.3.
 
 ### 4.5 `payment`
 
@@ -418,9 +440,9 @@ context“ за `reservation`.
 - **Потрошува:** `reservation.held`, `reservation.expired`, `reservation.cancelled`, `payment.refund_requested`.
 - **Објавува:** `payment.succeeded`, `payment.failed`, `payment.refunded`.
 - **Handler-и:** `reservation.held` → `payment` `PENDING` + ledger `PENDING` + checkout референца (случаен токен од 24
-  бајти); `reservation.expired` и `reservation.cancelled` → `PENDING → CANCELLED` (враќање на пари при откажување на
-  веќе платена резервација е во D7a); `payment.refund_requested` → `SUCCEEDED → REFUNDED` + ledger `REFUNDED` +
-  `payment.refunded`. Двата пата на задоцнето плаќање се опишани во 7.6.
+  бајти); `reservation.expired` и `reservation.cancelled` → `PENDING → CANCELLED`; `reservation.cancelled` за веќе платено
+  плаќање (`SUCCEEDED`) → `REFUNDED` + ledger `REFUNDED` + `payment.refunded`; `payment.refund_requested` →
+  `SUCCEEDED → REFUNDED` + ledger `REFUNDED` + `payment.refunded`. Трите патеки на враќање на пари се во 7.6 и 7.7.
 - **MockPay.** Страница со износ, валута и резервација и копчиња **Pay** / **Decline**. Копчето испраќа webhook
   `{eventId, ref, outcome, amount, currency, occurredAt}` со заглавие
   `X-MockPay-Signature: hex(hmac_sha256(MOCKPAY_WEBHOOK_SECRET, rawBody))`, па го пренасочува прелистувачот назад
@@ -430,13 +452,33 @@ context“ за `reservation`.
   ledger + outbox настан во **една** трансакција → 200 дури по commit.
 - **Webhook без tenant:** давателот се наоѓа преку `SECURITY DEFINER` функција `lookup_provider_by_payment_ref`,
   потоа `TenantTx`.
+- **`CANCELLED` плаќање никогаш не се враќа во `SUCCEEDED`.** Ако клиентот плати откако плаќањето е затворено,
+  парите се во ledger (`SUCCEEDED` + `REFUNDED`), а статусот на `payment` останува `CANCELLED`
+  ([`payment.service.ts`](../../apps/payment/src/payment/payment.service.ts), `onPaymentCaptured`; тест
+  `late payment race 1` во [`payment.e2e-spec.ts`](../../apps/payment/test/payment.e2e-spec.ts)).
+- **RLS и сопственикот на табелата.** `payment_owner` не е superuser, а `FORCE ROW LEVEL SECURITY` важи и за
+  сопственикот на табелата; `SECURITY DEFINER` функциите се извршуваат како сопственик. Затоа
+  `lookup_provider_by_payment_ref` (webhook без tenant) бара политика `owner_lookup` (само `SELECT` врз
+  `payment.payment`, за `payment_owner`), види [`0001_init/migration.sql`](../../apps/payment/prisma/migrations/0001_init/migration.sql).
+  `payment_app` останува целосно изолиран (SQL тест
+  [`test_rls_and_grants.sql`](../../apps/payment/test/test_rls_and_grants.sql)).
 
-### 4.6 `notification` (опционален)
+### 4.6 `notification`
 
-Чист потрошувач: слуша `#` на `notification.events`, обработува `reservation.held|confirmed|expired|cancelled`,
-`payment.succeeded|refunded`, `account.onboarded`, останатите ги игнорира. „Праќање“ е структуриран лог ред плус
-ред во таблата `notification(id, type, reservation_id, provider_id, recipient_hint, body, created_at)` во
-`notification_db` (без е-пошта). Нема gRPC, само `/health`. Првите што се отсекуваат ако се потроши времето.
+**Одговорност.** Чист потрошувач на настани: покажува дека нов сервис може да се додаде без промена во другите.
+Нема gRPC, само `/health` на `:3050`; ништо не зависи од него, па неговиот пад не влијае на резервациите.
+
+- **Опашка:** една, `notification.events`, врзана на `#` (слуша сè); обработува `reservation.held|confirmed|expired|
+  cancelled`, `payment.succeeded|refunded` и `account.onboarded`. `payment.failed` и `payment.refund_requested` ги
+  игнорира (`ack` без ефект), како секој тип без handler.
+- **„Праќање“** е еден ред во `notification.notification(id, type, reservation_id, provider_id, recipient_hint, body,
+  created_at)` плус еден лог ред `notification sent: <body>` со `correlationId` (без е-пошта). Примачот е само id
+  (`consumer:<id>` или `provider:<id>`), без лични податоци ([`compose.ts`](../../apps/notification/src/notifications/compose.ts)).
+- **Идемпотентен** преку `processed_message`; нема outbox (не објавува). Улогата `notification_app` има само
+  `SELECT, INSERT` врз `notification`.
+- **Тестови:** [`notification.e2e-spec.ts`](../../apps/notification/test/notification.e2e-spec.ts) (11): по еден ред за
+  секој од седумте типа, дупликат = еден ред, игнорирани типови без ред, невалиден envelope → `nack` без requeue.
+- **Замена:** „праќањето“ може да стане вистински e-mail адаптер без промена во другите сервиси.
 
 ---
 
@@ -453,7 +495,7 @@ context“ за `reservation`.
 | улога | `<svc>_owner` | само миграции (`MIGRATE_DATABASE_URL`) |
 | улога | `<svc>_app` (`NOSUPERUSER`, `NOBYPASSRLS`) | работа (`DATABASE_URL`) |
 
-`<svc>` ∈ {`auth`, `catalog`, `reservation`, `payment`} (и `notification` за опционалниот сервис). Улогата
+`<svc>` ∈ {`auth`, `catalog`, `reservation`, `payment`, `notification`} (и `notification`). Улогата
 `catalog_app` не може ни да се поврзе со `auth_db`. Нема референци меѓу бази: туѓи податоци се само текстуални id
 и **snapshot** копии. Секој сервис има една „squashed“ иницијална миграција напишана од конечната состојба на
 монолитот.
@@ -473,10 +515,10 @@ context“ за `reservation`.
 
 ### 5.3 Табели по сервис
 
-Табелите и дијаграмите подолу се составени од плановите на сервисите (D3a, D3b, D5, D6a): имињата на табелите и
-колоните што ги именува планот, плус колоните на заедничките табели од `@rd/service-kit` (5.4). Колоните што
-дополнително ги донесува монолитот (на пр. временски ознаки `created_at`/`updated_at`) се изоставени од
-дијаграмите заради читливост. Сите ER дијаграми имаат **текстуални id наместо странски клучеви преку бази**.
+Табелите и дијаграмите подолу се проверени (D8) против вистинските Prisma шеми
+(`apps/<svc>/prisma/schema.prisma`) и ги рачно напишаните миграции (`apps/<svc>/prisma/migrations/0001_init/migration.sql`).
+Колоните `created_at`/`updated_at` се изоставени од дијаграмите заради читливост. Сите ER дијаграми имаат
+**текстуални id наместо странски клучеви преку бази**.
 
 #### `auth_db` (шема `auth`)
 
@@ -613,7 +655,7 @@ RLS (`provider_isolation`, `ENABLE` + `FORCE`) важи за `service`, `fee`, `
 
 | Табела | Клучни колони |
 |---|---|
-| `reservation` | `id`, `provider_id`, `consumer_id`, `booking_window` (`tstzrange`), `buffer_minutes`, `price`, `currency`, `status`, `expires_at`, `payment_mode`, `fee_id`, `fee_amount`, `provider_slug`, `provider_name` |
+| `reservation` | `id`, `provider_id`, `consumer_id`, `booking_window` (`tstzrange`), `buffer_minutes`, `price`, `currency`, `status`, `expires_at`, `payment_mode`, `fee_id` (може `NULL`), `fee_amount`, `provider_slug`, `provider_name` |
 | `reservation_service` | `id`, `provider_id`, `reservation_id`, `service_id`, `title`, `duration`, `buffer_minutes`, `price`, `currency` |
 | `rating` | `id`, `provider_id`, `reservation_id` (unique), `score` (1 до 5), `comment` |
 | `idempotency_key` | `provider_id`, `actor_user_id`, `operation`, `key`, `request_hash`, `reservation_id`, `response_status`, `response_body` |
@@ -636,7 +678,7 @@ erDiagram
     string status "PENDING, CONFIRMED, COMPLETED, CANCELLED, EXPIRED, NO_SHOW"
     timestamptz expires_at
     string payment_mode
-    string fee_id
+    string fee_id "NULL ако нема провизија"
     decimal fee_amount "default 0"
     string provider_slug
     string provider_name
@@ -683,6 +725,10 @@ erDiagram
 - **RLS** по `app.provider_id` (`ENABLE` + `FORCE`). Контекстот се поставува по трансакција:
   `SELECT set_config('app.provider_id', '<id>', true);` (`true` = важи само во трансакцијата, па не „протекува“
   низ pool). Ако не е поставен, политиката не враќа ниту еден ред (fail-closed). Во кодот: `TenantTx.run(providerId, tx => ...)`.
+- **Политика `owner_all`.** Исто како кај `payment` (4.5): `reservation_owner` не е superuser, `FORCE` важи и за него, а
+  `SECURITY DEFINER` функциите работат како сопственик. Затоа четирите tenant табели (`reservation`,
+  `reservation_service`, `rating`, `idempotency_key`) имаат политика `owner_all` само за `reservation_owner`;
+  `reservation_app` останува изолиран ([`test_hardening.sql`](../../apps/reservation/test/test_hardening.sql)).
 - `SECURITY DEFINER` функции за легитимни пристапи преку tenant-и: `consumer_reservations()`,
   `lookup_reservation_provider()`, `expire_due_holds()`, `complete_finished_reservations()`,
   `purge_idempotency_keys()`.
@@ -691,9 +737,9 @@ erDiagram
 
 | Табела | Клучни колони |
 |---|---|
-| `payment` | `id`, `provider_id`, `reservation_id` (unique), `consumer_id`, `amount`, `currency`, `fee_amount`, `status`, `expires_at`, `checkout_ref` (unique) |
-| `ledger` | `id`, `provider_id`, `consumer_id`, `payment_id`, `amount` (бруто), `platform_fee`, `service_cost`, `status` |
-| `webhook_event` | `event_id` (pk): дедупликација на webhook-ови |
+| `payment` | `id`, `provider_id`, `reservation_id` (unique), `consumer_id`, `amount`, `currency`, `fee_amount`, `status`, `expires_at`, `checkout_ref` (unique, `NULL` за плаќање создадено веќе `CANCELLED`), `correlation_id` |
+| `ledger` | `id`, `provider_id`, `consumer_id`, `payment_id`, `reservation_id`, `amount` (бруто), `platform_fee`, `service_cost`, `currency`, `status` |
+| `webhook_event` | `event_id` (pk), `ref`, `outcome`, `provider_id`, `received_at`: дедупликација на webhook-ови |
 | `reservation_closure` | `reservation_id` (pk), `provider_id`, `status` (`EXPIRED`/`CANCELLED`), `closed_at`: за настани што стигнале пред плаќањето (8.5) |
 | `outbox`, `processed_message` | види 5.4 |
 
@@ -711,20 +757,27 @@ erDiagram
     decimal fee_amount "snapshot"
     string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
     timestamptz expires_at
-    string checkout_ref UK "= payment_service_ref"
+    string checkout_ref UK "= payment_service_ref, NULL ако нема checkout"
+    uuid correlation_id "од reservation.held"
   }
   LEDGER {
     uuid id PK
     string provider_id
     string consumer_id
     uuid payment_id FK
+    string reservation_id "text id"
     decimal amount "gross"
     decimal platform_fee
     decimal service_cost "amount minus platform_fee"
+    string currency
     string status "PENDING, SUCCEEDED, FAILED, REFUNDED"
   }
   WEBHOOK_EVENT {
     string event_id PK "dedupe of provider webhooks"
+    string ref
+    string outcome
+    string provider_id
+    timestamptz received_at
   }
   RESERVATION_CLOSURE {
     string reservation_id PK "text id, no FK"
@@ -735,9 +788,10 @@ erDiagram
 ```
 
 `webhook_event` и `reservation_closure` не се врзани со странски клуч: првата се проверува пред да се допре
-`payment`, а втората по дефиниција постои кога редот во `payment` уште го нема. Enum-от `LedgerStatus` во
-`payment.proto` ги има и вредностите `LEDGER_COMPLETED` (наследена од монолитот; saga-та не ја користи) и
-`LEDGER_PENDING|SUCCEEDED|FAILED|REFUNDED` (префиксот `LEDGER_` е само заради proto, во базата се пишува без него).
+`payment`, а втората по дефиниција постои кога редот во `payment` уште го нема. Enum-от `LedgerStatus` во `payment.proto` и во Prisma шемата има и вредност `COMPLETED`, наследена од монолитот;
+ниту еден код не ја запишува (saga-та користи `PENDING`, `SUCCEEDED`, `FAILED`, `REFUNDED`), па е изоставена од
+дијаграмот. Не е отстранета од `.proto`, зашто правилото „само додавање“ (6.1) забранува бришење. Во `.proto`
+вредностите се со префикс `LEDGER_` (proto3 enum вредностите се на ниво на пакет); во базата се пишува без него.
 
 - **Ledger само за додавање:** тригер `guard_ledger_immutability` забранува `UPDATE` и `DELETE`; `payment_app` нема
   такви права. Исправки се прават исклучиво со нови редови (напр. `SUCCEEDED` па `REFUNDED`).
@@ -745,10 +799,38 @@ erDiagram
   одбива (`guard_payment_status`).
 - **RLS** по `provider_id` врз `payment` и `ledger`.
 
+#### `notification_db` (шема `notification`)
+
+| Табела | Клучни колони |
+|---|---|
+| `notification` | `id` (uuid, генериран), `type`, `reservation_id`, `provider_id`, `recipient_hint`, `body`, `created_at` |
+| `processed_message` | види 5.4 (нема `outbox`: сервисот не објавува) |
+
+```mermaid
+%% name: er-notification
+erDiagram
+  NOTIFICATION {
+    uuid id PK
+    string type "routing key на настанот"
+    string reservation_id "text id, може NULL"
+    string provider_id "text id, може NULL"
+    string recipient_hint "consumer:id или provider:id"
+    string body
+    timestamptz created_at
+  }
+  PROCESSED_MESSAGE {
+    uuid message_id PK
+    string type
+    timestamptz processed_at
+  }
+```
+
+Нема RLS (не содржи tenant податоци за читање преку апликацијата) и нема лични податоци: само id-а од настаните.
+
 ### 5.4 Заеднички табели: `outbox` и `processed_message`
 
-Ги има во секоја шема што објавува или консумира настани (`auth`, `reservation`, `payment`, `notification`; во
-`catalog` се создадени, но не се користат). SQL го дава `@rd/service-kit` (`outbox.sql`) и се вметнува во првата
+Ги има во секоја шема што објавува или консумира настани: `outbox` и `processed_message` во `auth`, `reservation` и
+`payment`, само `processed_message` во `notification` (не објавува); во `catalog` се создадени, но не се користат. SQL го дава `@rd/service-kit` (`outbox.sql`) и се вметнува во првата
 миграција на секој сервис. Табелите немаат RLS: не содржат tenant податоци за читање, а ги пишуваат релејот и
 потрошувачот без tenant контекст.
 
@@ -1232,7 +1314,7 @@ flowchart LR
 | `reservation.held` | `reservation` | `payment`, `notification` | `PAY_UPFRONT` резервација е `PENDING`; плати пред `expiresAt` |
 | `reservation.confirmed` | `reservation` | `notification` | Резервацијата е `CONFIRMED` (кој било режим на плаќање) |
 | `reservation.expired` | `reservation` | `payment`, `notification` | Задржувањето истече; `payment` го откажува отворениот checkout |
-| `reservation.cancelled` | `reservation` | `payment`, `notification` | Откажана (клиент, давател, админ) или откажана од систем по `payment.failed`; ако била платена, `payment` враќа пари (D7a) |
+| `reservation.cancelled` | `reservation` | `payment`, `notification` | Откажана (клиент, давател, админ) или откажана од систем по `payment.failed`; ако била платена, `payment` враќа пари (7.7) |
 | `payment.succeeded` | `payment` | `reservation`, `notification` | Парите се наплатени |
 | `payment.failed` | `payment` | `reservation` | Checkout не успеа; резервација → `CANCELLED`, термин слободен |
 | `payment.refund_requested` | `reservation` | `payment` | Плаќање стигна откако резервацијата истече или се откажа; врати пари |
@@ -1493,11 +1575,96 @@ handler), `parseEvent` (цел настан) и `isEventType`. Грешките 
   преброување или бришење.
 - Контрактите се замрзнуваат по D2; промената оди како барање кон заедничките пакети.
 
-#### Планирано мерење (D8)
+#### Мерење: JSON наспроти Protobuf (D8)
 
-Иста порака `reservation.held` и еден `BookingContext` ќе се кодираат како JSON и како Protobuf; се мерат бајти и
-време на кодирање/декодирање (100.000 повторувања). Табела и толкување се додаваат во финалната верзија. **Резултат
-досега: не е измерено.**
+**Што се мери.** Иста порака се кодира и декодира како JSON (`JSON.stringify` / `JSON.parse`) и како Protobuf
+(100.000 повторувања, 5 рунди, се зема медијаната на рундите; загревање пред мерењето). Две пораки:
+
+1. `reservation.held`: цел envelope + payload, направен со `makeEvent` од `@rd/contracts`.
+2. `BookingContext`: вистинската порака од `catalog.proto` (давател, 2 услуги, 7 интервали на распоред, 3 исклучоци,
+   провизија), онаа што `reservation` ја добива од `catalog` при секој слот и секоја резервација.
+
+Protobuf кодирањето е истиот код што го извршува вистински gRPC повик: `@grpc/proto-loader` ги гради функциите за
+серијализација што ги користи `grpc-js` (ts-proto овде генерира само типови, `outputEncodeMethods=false`, 6.1). Затоа
+мерењето е репрезентативно за системот. Бидејќи `reservation.held` во системот не е Protobuf порака (настаните се
+JSON), датотеката [`scripts/bench/bench.proto`](../../scripts/bench/bench.proto) го пресликува envelope-от и payload-от
+поле по поле; инстантите се `google.protobuf.Timestamp`, а износите и id-а се `string`, како во останатите `.proto`.
+
+**Повторливост:** `pnpm bench` ([`scripts/bench/serialization.ts`](../../scripts/bench/serialization.ts)); опции
+`--iterations N --rounds N --json`. Резултати на Node v24.14.1, WSL2:
+
+| Порака | Формат | Бајти | gzip бајти | Кодирање (µs/оп) | Декодирање (µs/оп) |
+|---|---|---:|---:|---:|---:|
+| reservation.held (envelope + payload) | JSON | 575 | 250 | 0.86 | 0.86 |
+| reservation.held (envelope + payload) | Protobuf | 337 | 159 | 1.97 | 1.02 |
+| BookingContext (2 services, 7 intervals, 3 exceptions) | JSON | 1206 | 457 | 2.30 | 3.05 |
+| BookingContext (2 services, 7 intervals, 3 exceptions) | Protobuf | 460 | 255 | 5.07 | 3.42 |
+
+**Толкување.**
+
+- **Големина.** Protobuf е 41% помал за `reservation.held` (575 → 337 B) и
+  62% помал за `BookingContext` (1206 → 460 B), затоа што нема имиња на полиња
+  (само броеви), а `Timestamp` и броевите се бинарни. По gzip разликата се стеснува (250 → 159 B и
+  457 → 255 B), бидејќи gzip ги отстранува повторените имиња на JSON полињата. UUID-ите се `string`
+  во двата формата; како 16-бајтни `bytes` Protobuf би бил уште помал.
+- **Брзина.** Во Node, JSON е **побрз**: кодирањето е 2.3x побавно со Protobuf за
+  `reservation.held` и 2.2x за `BookingContext`; декодирањето е
+  1.2x и 1.1x побавно. Причина: `JSON.stringify` и `JSON.parse`
+  се вградени, оптимизирани во V8, додека `@grpc/proto-loader` (protobufjs) работи преку рефлексија и претворање на
+  објекти (`fromObject`/`toObject`, опциите `longs`, `enums`, `defaults`). Декодираниот Protobuf дава `Timestamp`
+  објекти ({seconds, nanos}), кои уште треба да се претворат во `Date` (`fromTimestamp`); тоа не е вклучено, па
+  разликата во пракса е малку поголема.
+- **Што значи тоа за системот.** Апсолутните времиња се микросекунди, околу три реда на големина под латенцијата на
+  барање (6.5), па CPU цената на серијализацијата не е тесно грло. Затоа изборот не се прави по брзина:
+  - **gRPC + Protobuf за синхроните повици** поради строгиот контракт во `.proto` (генерирани типови, „само
+    додавање“ како правило за еволуција, 6.1), HTTP/2 и рокови по повик, а помалата порака е бонус.
+  - **JSON за настаните** поради читливост (порака во RabbitMQ UI или DLQ се чита без алатка), валидација со zod
+    (`@rd/contracts`), едноставно дебагирање по `correlationId` и разлика од само 238 B на порака, што е занемарливо
+    при овој обем. Ако обемот порасне стотици пати, Protobuf (или Avro) за настаните е природен следен чекор.
+- **Ограничувања на мерењето.** Една машина (WSL2), еден тек, топла JIT состојба, без мрежа и без компресија на
+  транспортот; примерокот е мал и реален, но не е репрезентативен за сите големини на пораки.
+
+### 6.5 Мерење на латенција низ gateway
+
+**Метод.** [`scripts/bench/latency.ts`](../../scripts/bench/latency.ts) (`pnpm bench:latency`, околу 12 минути; без нови
+пакети) создава нов Provider (услуга `FREE`, 15 минути, отворено секој ден 09:00 до 17:00, па 32 слотови на ден) и нов
+Consumer, па преку `gateway` на `http://localhost:3000` (100 барања за слотови и 100 резервации). Стекот е
+вообичаен (`pnpm stack:up`, две реплики на `reservation`, rate limit вклучен).
+
+**Зошто е бавно: rate limit.** `gateway` дозволува 60 барања за слотови во минута по IP и 10 резервации во минута по
+сметка (4.1). Одговор `429` би ја искривил латенцијата, па скриптата не го исклучува лимитот, туку се самоограничува:
+едно барање за слотови на 1,1 s и една резервација на 6,2 s. Така мерениот стек е ист како во демо. Резервациите се
+`201` без исклучок; скриптата паѓа ако добие друг статус.
+
+**Удел на повикот до `catalog`.** `reservation` не логира траење на повикот, па уделот не е земен од логови. Наместо
+тоа, истиот повик што го прават слотовите и резервацијата (`GetBookingContext`) се мери директно на објавената порта
+`localhost:50052` на `catalog` (100 повици по загревање). Тоа е горна граница: патот од домаќинот поминува и низ Docker
+портот.
+
+Резултати (мерено на 2026-11-09, WSL2, една машина):
+
+| Барање | n | min ms | p50 ms | p95 ms | max ms | просек ms |
+|---|---:|---:|---:|---:|---:|---:|
+| `GET /api/providers/:slug/slots` (1 ден, 32 слотови) | 100 | 9.2 | 12.4 | 15.4 | 21.7 | 12.6 |
+| `POST /api/providers/:slug/reservations` (FREE, авто-потврда) | 100 | 17.2 | 22.7 | 28.9 | 41.4 | 23.1 |
+| `CatalogService.GetBookingContext` (директен gRPC) | 100 | 3.1 | 3.9 | 5.1 | 10.2 | 4.0 |
+
+Удел на повикот до `catalog` во медијаната: **31%** од барањето за слотови и **17%** од резервацијата.
+
+**Толкување.**
+
+- Слотовите се еден gRPC повик до `reservation`, кој прво прашува `catalog` (`GetBookingContext`), па пресметува
+  слотови од распоред и постоечки резервации. Резервацијата има исто прашање до `catalog`, па една трансакција
+  (идемпотентен клуч, заклучување по давател, `INSERT` со exclusion constraint, ред во outbox).
+- Целата синхрона патека (`web`/клиент → `gateway` → `reservation` → `catalog` → база) е во редот на 12 до
+  23 ms по медијана; p95 е 15 ms за слотови и 29 ms за резервација. Плаќањето и известувањата
+  се асинхрони и не се во ова време.
+- Цената на синхроната зависност `reservation → catalog` е мерлива, но мала: околу 3.9 ms од 12.4 ms
+  (слотови). Во апсолутна смисла тоа е мало, но релативно е значаен дел од слотовите. Read model (15.2) би го отстранил
+  и тој повик и, поважно, зависноста од достапноста на `catalog` (13); не е имплементиран, затоа што латенцијата не е
+  проблем, а гради ново ниво на евентуална конзистентност.
+- Асинхроната верига до `CONFIRMED` (outbox → брокер → `payment` → webhook → `reservation`) не е дел од оваа табела; таа
+  се мери во секундите на `happy-path.sh` (~3 s вкупно, во кои влегува и ручното „плаќање“ преку MockPay).
 
 ---
 
@@ -1700,8 +1867,19 @@ sequenceDiagram
   PY-)MQ: payment.refunded
 ```
 
-Враќањето е целосно (нема делумни враќања). Реализацијата е во подоцнежна фаза (D7a); дотогаш `payment` ги затвора
-само `PENDING` плаќања.
+Враќањето е целосно (нема делумни враќања, и кога откажува давателот). Реализација: `reservation.cancelled` за
+`SUCCEEDED` плаќање → `REFUNDED` + ledger `REFUNDED` + `payment.refunded {reason: CANCELLED}` во иста трансакција;
+повторено откажување е без ефект. Тестови во [`payment.e2e-spec.ts`](../../apps/payment/test/payment.e2e-spec.ts):
+`cancel of a paid booking (consumer or provider) refunds it in full` и `cancel of a paid booking delivered twice
+refunds once`.
+
+**Трите патеки на враќање на пари (преглед):**
+
+| # | Кога | Резултат | Тест / скрипта |
+|---|---|---|---|
+| 1 | webhook „платено“ по `reservation.expired` (плаќањето е веќе `CANCELLED`), 7.6 Пат 1 | ledger `SUCCEEDED` + `REFUNDED`, `payment.refunded {LATE_PAYMENT}`, `payment` останува `CANCELLED` | `late payment race 1`; [`scripts/demo/late-payment.sh`](../../scripts/demo/late-payment.sh) |
+| 2 | `payment.succeeded` стигнува до `reservation` која е веќе `EXPIRED`/`CANCELLED` → `payment.refund_requested`, 7.6 Пат 2 | `SUCCEEDED → REFUNDED`, ledger `REFUNDED`, `payment.refunded` | `late payment race 2`; `after the hold expired: no state change, payment.refund_requested` во [`saga.e2e-spec.ts`](../../apps/reservation/test/saga.e2e-spec.ts) |
+| 3 | откажување на платена резервација (клиент или давател) | `SUCCEEDED → REFUNDED`, `payment.refunded {CANCELLED}` | двата теста погоре во `payment.e2e-spec.ts` |
 
 ### 7.8 Дупликат порака и пад на сервис
 
@@ -1814,20 +1992,23 @@ stateDiagram-v2
 
 ### 7.11 Преглед на сценарија и демонстрации
 
-| Сценарио | Очекуван исход | Механизам |
-|---|---|---|
-| Среќна патека | `CONFIRMED`, ledger `SUCCEEDED` | saga, outbox |
-| Плаќањето пропадна | `CANCELLED`, термин слободен | `payment.failed` |
-| Не се плати | `EXPIRED`, `payment` `CANCELLED` | sweeper, `reservation.expired` |
-| Задоцнето плаќање (двата пата, 7.6) | пари вратени, `payment.refunded` (`LATE_PAYMENT`) | `payment.refund_requested` или ledger `SUCCEEDED` + `REFUNDED` |
-| Откажување на платена | `REFUNDED` | `reservation.cancelled` |
-| Дупликат порака | еден ефект | `processed_message` |
-| Настан стигнува пред својот претходник | `payment` `CANCELLED` без checkout | `reservation_closure` (8.5) |
-| `payment` е паднат | продолжува по рестарт | durable queue |
-| `catalog` е паднат | 503 за ~2 s, ништо не е запишано | deadline, `UPSTREAM_UNAVAILABLE` |
-| 10 истовремени за ист термин | 1 x `201`, 9 x `409` | exclusion constraint |
-| Отровна порака | `<svc>.events.dlq` по повторните обиди | retry + DLX |
+Секоја скрипта во [`scripts/demo/`](../../scripts/demo/README.md) работи против живиот стек (`pnpm stack:up`) и завршува
+со `PASS <име>` или `FAIL <име>`. Резултатите подолу се од вистинско извршување на стек со две реплики на `reservation`.
 
+| Сценарио | Очекуван исход | Механизам | Скрипта / тест | Резултат |
+|---|---|---|---|---|
+| Среќна патека | `CONFIRMED`, ledger `SUCCEEDED`, три настани со ист `correlationId`, три известувања | saga, outbox | [`happy-path.sh`](../../scripts/demo/happy-path.sh), [`smoke.sh`](../../scripts/smoke.sh) | PASS, ~3 s |
+| Плаќањето пропадна | `CANCELLED`, термин слободен | `payment.failed` | `paid-booking.spec.ts` (Decline), `PENDING -> CANCELLED by SYSTEM` во `saga.e2e-spec.ts` | Playwright зелен |
+| Не се плати | `EXPIRED`, `payment` `CANCELLED`, слотот пак слободен | sweeper, `reservation.expired` | [`expire.sh`](../../scripts/demo/expire.sh) | PASS, ~1,5 min |
+| Задоцнето плаќање (двата пата, 7.6) | пари вратени, `payment.refunded` (`LATE_PAYMENT`) | `payment.refund_requested` или ledger `SUCCEEDED` + `REFUNDED` | [`late-payment.sh`](../../scripts/demo/late-payment.sh) | PASS, ~2 min |
+| Откажување на платена | `REFUNDED` | `reservation.cancelled` | `payment.e2e-spec.ts` (7.7) | зелен |
+| Дупликат порака | еден ефект | `processed_message` | [`duplicate-message.sh`](../../scripts/demo/duplicate-message.sh) | PASS, 4 бројачи исти пред и по |
+| Настан стигнува пред својот претходник | `payment` `CANCELLED` без checkout | `reservation_closure` (8.5) | `payment.e2e-spec.ts` | зелен |
+| `payment` е паднат | продолжува по рестарт; `reservation.held` чека во `payment.events` | durable queue | [`payment-down.sh`](../../scripts/demo/payment-down.sh) | PASS: `payment.events: 0 -> 1`, потоа 0, `CONFIRMED` |
+| `catalog` е паднат | слотови и резервирање `503` веднаш, `/api/health/ready` `503`, читање на резервации `200` | deadline, `UPSTREAM_UNAVAILABLE` | [`catalog-down.sh`](../../scripts/demo/catalog-down.sh) | PASS, 503 за 0,0 s |
+| 10 истовремени за ист термин | 1 x `201`, 9 x `409` | advisory lock + exclusion constraint | [`race.sh`](../../scripts/demo/race.sh) | PASS: `1x201, 9x409` преку обете реплики |
+| Отровна порака | `<svc>.events.dlq` по една достава, без повторни обиди | невалиден envelope → DLX | [`poison.sh`](../../scripts/demo/poison.sh), `scripts/dlq.sh` | PASS: DLQ `0 -> 1` |
+| Отровен handler | 4 доставувања (1 s, 5 s, 25 s), па DLQ | retry + DLX | [`dlq.int-spec.ts`](../../packages/service-kit/test/dlq.int-spec.ts) | зелен |
 ---
 
 ## 8. Сигурност на пораки
@@ -1881,8 +2062,8 @@ sequenceDiagram
 `x-attempt` зголемен за еден, па го потврдува (`ack`) оригиналот. Вкупно има **4 доставувања** (прва достава плус 3
 повторни обиди); при четвртата неуспешна достава се прави `nack(requeue=false)` и пораката завршува во
 `<svc>.events.dlq`. Невалиден envelope или payload оди директно во DLQ без повторни обиди. Во логот останува
-`correlationId`. Подоцна (D7a) скрипта `scripts/dlq.sh` овозможува преглед и повторно пуштање (`replay`) на мртвите
-пораки преку management API. Точни временски вредности и табела: 6.2.
+`correlationId`. Скриптата [`scripts/dlq.sh`](../../scripts/dlq.sh) овозможува преглед (`list`), повторно пуштање (`replay`) и
+бришење (`purge`) на мртвите пораки преку management API (8.6). Точни временски вредности и табела: 6.2.
 
 ### 8.4 Гаранции
 
@@ -1932,6 +2113,34 @@ sequenceDiagram
 Ова е изводливо затоа што секоја промена на статус е атомарен `UPDATE ... WHERE status = <очекуван>`, а тригерите во
 базата остануваат последна линија на одбрана (премин што не е во дијаграмот на состојби, 7.10, се одбива).
 
+### 8.6 Оперативност: DLQ алатки и набљудување
+
+**Работа со мртви пораки** ([`scripts/dlq.sh`](../../scripts/dlq.sh), опис и пример во
+[`infra/rabbitmq/README.md`](../../infra/rabbitmq/README.md)):
+
+| Команда | Што прави |
+|---|---|
+| `scripts/dlq.sh list <svc>` | ги прикажува пораките од `<svc>.events.dlq`: id, тип, `correlationId`, број на обиди, причина (`x-death`) |
+| `scripts/dlq.sh replay <svc> [--all\|<messageId>]` | ги вади од DLQ и ги објавува пак на `reservation.events` со оригиналниот routing key (од `type` на envelope-от); задржува `messageId`, `type`, време и `x-correlation-id`, а го брише `x-attempt` и `x-death`, па пораката добива нови 4 доставувања; неизбраните и неусогласените се враќаат во DLQ |
+| `scripts/dlq.sh purge <svc>` | ја празни DLQ |
+
+**Replay оди до сите врзани опашки.** Бидејќи се објавува на заедничкиот exchange, секоја опашка врзана на тој routing
+key ја гледа пораката повторно (на пр. `notification` со `#`). Тоа е безбедно затоа што секој потрошувач е
+идемпотентен (`processed_message`, 8.2): веќе обработена порака се игнорира, а само сервисот што згрешил ја обработува
+вистински. Порака што пак паѓа завршува пак во DLQ. Тест: [`dlq.int-spec.ts`](../../packages/service-kit/test/dlq.int-spec.ts)
+(вистински брокер, 4 доставувања со пауза околу 1 s / 5 s / 25 s, `stats = {retried: 3, dead: 1}`).
+
+**Набљудување:**
+
+- `GET /health` на `reservation` и `payment` враќа `details.outbox: {pending, oldestAgeSeconds, status: ok|lagging}`
+  (статус кодот не се менува), на пр. `{"pending":0,"oldestAgeSeconds":0,"status":"ok"}`; релејот пишува
+  предупредување `outbox lag above 30 s` ([`outbox.ts`](../../packages/service-kit/src/outbox.ts), `outboxLag`).
+- Секој потрошувач брои `handled / duplicate / ignored / retried / dead` и еднаш во минута ги логира (`consumer stats`,
+  само ако нешто не е нула).
+- `correlationId` е во секој лог ред, настан и gRPC повик; `docker compose -p rd logs | grep <correlationId>` ја
+  следи цела saga ([`happy-path.sh`](../../scripts/demo/happy-path.sh) го прикажува тоа). Само `notification`
+  логира ред за секој настан на ниво `info`; за останатите сервиси патеката се гледа од `outbox` табелите.
+
 ---
 
 ## 9. Конкурентност и конзистентност
@@ -1942,6 +2151,9 @@ sequenceDiagram
 2. Пресметката е само предлог. Вистинската заштита е exclusion constraint при `INSERT`: од двајца истовремени
    барања точно едно успева, другото добива `409`.
 3. Прозорецот ја вклучува и паузата (`buffer`), па constraint-от ја гарантира и неа.
+4. Пред вметнувањето се зема `pg_advisory_xact_lock` по давател (4.4), за истовремените барања да се редат наместо да
+   се заглавуваат; constraint-от остана вистинската гаранција. Доказ: [`concurrency.e2e-spec.ts`](../../apps/reservation/test/concurrency.e2e-spec.ts)
+   и [`race.sh`](../../scripts/demo/race.sh) (10 паралелни барања, една победа).
 
 ### 9.2 Идемпотентност на барања
 
@@ -1973,8 +2185,9 @@ sequenceDiagram
 
 Подесувањата на давателот се читаат малку **пред** трансакцијата (не во неа), па во редок случај резервација користи
 правила кои давателот токму ги променил. Прифатливо: промената важи за следните резервации, а snapshot-от ги чува
-цената и траењето од моментот на резервација. Засилување (D8, опционално): локален read model во `reservation`,
-полнет од настани `catalog.*`, што ја отстранува синхроната зависност.
+цената и траењето од моментот на резервација. Засилување (**не е имплементирано**, види 15.2): локален read model во
+`reservation`, полнет од настани `catalog.*`, што ја отстранува синхроната зависност. Мерената цена на таа зависност е
+во 6.5.
 
 ---
 
@@ -2013,7 +2226,7 @@ sequenceDiagram
 | Consul | HashiCorp registry + health checks | независна од јазик, DNS и HTTP API | дополнителна компонента за одржување | резерва ако предметот бара вистински registry |
 
 Eureka и Zuul во објавата на курсот се споменати како **примери**, па registry не е задолжителен. Ако асистентите
-инсистираат, Consul е запишан како опција (D8).
+инсистираат, Consul е запишан како идна работа (15.2).
 
 ### 11.2 Распоредување
 
@@ -2026,7 +2239,7 @@ flowchart TB
       gw["gateway :3000"]
       au["auth :3010 / 50051"]
       ca["catalog :3020 / 50052"]
-      re["reservation :3030 / 50053"]
+      re["reservation (2 реплики)<br/>:3030 / 50053"]
       pa["payment :3040 / 50054"]
       no["notification :3050"]
       pg[("postgres:16-alpine<br/>5433:5432<br/>volume pgdata")]
@@ -2058,7 +2271,7 @@ flowchart TB
 ```
 
 - **Профили.** Инфраструктурата (`postgres`, `rabbitmq`) се стартува сама (`pnpm infra:up`); сервисите се под
-  профил `app` (`docker compose --profile app up`; кратка команда `pnpm stack:up` се додава во D6b). Така програмер работи на еден сервис со `pnpm dev`, а останатото е во Compose.
+  профил `app` (`docker compose --profile app up`; кратка команда `pnpm stack:up`). Така програмер работи на еден сервис со `pnpm dev`, а останатото е во Compose.
 - **Миграции.** Секој сервис има еднократен `<svc>-migrate` контејнер (`restart: "no"`) со `<svc>_owner` улогата;
   сервисот чека `service_completed_successfully`.
 - **Редослед на стартување:** инфраструктура → миграции → `catalog` → `auth`, `reservation`, `payment` → `gateway` →
@@ -2067,6 +2280,41 @@ flowchart TB
 - **Контејнери.** Multi-stage `Dockerfile` на `node:24-alpine`, не-root корисник, `HEALTHCHECK` на `/health`.
 - **Конфигурација** исклучиво преку env променливи; `service-kit` ја валидира со zod при старт (брза грешка).
 - **Мониторинг за демо:** RabbitMQ management UI на `http://localhost:15672` (корисник `rd`, лозинка `rd`).
+
+### 11.3 Реплики на `reservation`
+
+`reservation` се стартува во две реплики: `deploy.replicas: ${RESERVATION_REPLICAS:-2}` (една дефиниција, се скалира со
+променлива). Што мора да важи за да е тоа безбедно:
+
+```mermaid
+%% name: replicas
+flowchart LR
+  gw["gateway<br/>gRPC клиент, round_robin"]
+  dns["Compose DNS<br/>reservation → 2 адреси"]
+  r1["reservation-1<br/>outbox relay + sweeper"]
+  r2["reservation-2<br/>outbox relay + sweeper"]
+  pg[("reservation_db<br/>SKIP LOCKED + advisory lock")]
+  mq[("RabbitMQ<br/>reservation.events")]
+  gw -->|"resolve"| dns
+  gw -->|"повик 1, 3, 5, ..."| r1
+  gw -->|"повик 2, 4, 6, ..."| r2
+  r1 --> pg
+  r2 --> pg
+  r1 -.-> mq
+  r2 -.-> mq
+```
+
+| Проблем | Решение | Доказ |
+|---|---|---|
+| Како клиентот го наоѓа секој примерок | DNS името `reservation` се решава во двете адреси; `createGrpcClient` вклучува gRPC `round_robin` (service config), па `gateway` ги распределува повиците ([`grpc.ts`](../../packages/service-kit/src/grpc.ts)) | тест `round_robin spreads calls over every address of the target` ([`nest.spec.ts`](../../packages/service-kit/src/nest/nest.spec.ts)); `race.sh` (барањата минуваат преку обете реплики) |
+| Двојно објавување на настан | релејот зема `FOR UPDATE SKIP LOCKED` (8.1) | [`replicas.e2e-spec.ts`](../../apps/reservation/test/replicas.e2e-spec.ts): 3 релеи на една база, секој од 40 настани стигнува точно еднаш |
+| Двојно истекување на задржувања | sweeper-от и дневното чистење земаат `pg_try_advisory_xact_lock` (клучеви `7301001` и `7301002`); реплика што не го добие заклучувањето го прескокнува тикот | истиот тест: 40 задржувања, точно еден `reservation.expired` по задржување; со заклучување држено од друга сесија и двата тика се `skipped` |
+| Зошто **трансакциски**, не сесиски заклучување | Prisma користи pool: `pg_advisory_lock` и `pg_advisory_unlock` би можеле да одат на различни конекции и заклучувањето би „протекло“. `pg_try_advisory_xact_lock` се ослободува само по commit/rollback на истата трансакција | [`sweeper.ts`](../../apps/reservation/src/sweeper.ts) (коментар на врвот) |
+
+Ограничување: `grpc-js` повторно го решава DNS само кога конекцијата ќе падне, па реплика стартувана подоцна се
+користи по следното повторно поврзување; за демо двете се стартуваат заедно. Ако некоја демо-скрипта треба да го запре
+`reservation`, се користи `docker compose -p rd --profile app stop reservation` / `up -d reservation`, не
+`docker stop rd-reservation-1`.
 
 ---
 
@@ -2105,7 +2353,7 @@ flowchart TB
 | Модел | брокер на пораки: exchange → queue → потрошувач, порака се брише по `ack` | распределен лог: пораките остануваат, потрошувачот чита по offset |
 | Рутирање | topic exchange + binding по routing key (природно за 9 типа настани) | теми и партиции; рутирање по тип е на потрошувачот |
 | Retry и DLQ по порака | вградено: TTL + dead-letter exchange, без дополнителен код | нема вградено; се гради сопствена тема за retry/DLQ |
-| Повторно читање (replay) | не е цел (има рачен `replay` од DLQ, D7a) | основна карактеристика |
+| Повторно читање (replay) | не е цел (има рачен `replay` од DLQ: `scripts/dlq.sh`, 8.6) | основна карактеристика |
 | Проток | илјадници пораки во секунда, доволно | милиони пораки во секунда |
 | Операции | една контејнер слика, management UI на :15672 | кластер (брокери, ZooKeeper/KRaft), потешко за демо |
 | Редослед | по опашка, не по барање | гарантиран во партиција |
@@ -2158,6 +2406,7 @@ Docker Compose (`infra/docker-compose.yml`, проект `rd`). Стартува
 ```bash
 pnpm infra:up      # = docker compose -f infra/docker-compose.yml up -d --wait postgres rabbitmq
 pnpm infra:ps      # = docker compose -f infra/docker-compose.yml ps
+pnpm stack:up      # целиот систем: инфраструктура + миграции + сервиси (профил app), 2 реплики на reservation
 ```
 
 Податоците подолу се снимени од живата инсталација на 2026-11-09 (само читање: `docker compose ps`, management API
@@ -2170,7 +2419,7 @@ pnpm infra:ps      # = docker compose -f infra/docker-compose.yml ps
 | RabbitMQ | 4.4.0, Erlang 29.1.2 (`rabbitmq:4-management-alpine`), AMQP 5672, UI 15672 | management API листинг подолу, слики на екран |
 | gRPC | `@grpc/grpc-js` 1.14, `@grpc/proto-loader` 0.8, `ts-proto` 2.18 (преку `@bufbuild/buf`) | `packages/proto`, `pnpm --filter @rd/proto build` |
 | AMQP клиент | `amqplib` 2.2, `amqp-connection-manager` 5 | `packages/service-kit` |
-| Better Auth | се инсталира со сервисот `auth` (D3a) | `apps/auth` |
+| Better Auth | `better-auth` во сервисот `auth` | `apps/auth/package.json`, `pnpm --filter @rd/auth build` |
 
 #### Состојба на контејнерите
 
@@ -2182,6 +2431,24 @@ rd-rabbitmq-1   rabbitmq:4-management-alpine   "docker-entrypoint.s…"   rabbit
 ```
 
 И двата контејнера се `healthy` (health check: `pg_isready`, односно `rabbitmq-diagnostics -q ping`).
+
+Целиот систем (`pnpm stack:up`, снимено на 2026-11-09 од живиот стек): десет контејнери здрави, две реплики на
+`reservation` (еднократните `*-migrate` контејнери завршиле со код 0 и не се прикажани).
+
+```text
+$ docker compose -p rd -f infra/docker-compose.yml --profile app ps
+NAME                SERVICE        STATUS                   PORTS
+rd-auth-1           auth           Up (healthy)             3010, 50051
+rd-catalog-1        catalog        Up (healthy)             3020, 50052
+rd-gateway-1        gateway        Up (healthy)             3000
+rd-notification-1   notification   Up (healthy)             3050
+rd-payment-1        payment        Up (healthy)             3040, 50054
+rd-postgres-1       postgres       Up (healthy)             5433->5432
+rd-rabbitmq-1       rabbitmq       Up (healthy)             5672, 15672
+rd-reservation-1    reservation    Up (healthy)             3030/tcp, 50053/tcp (не се објавени)
+rd-reservation-2    reservation    Up (healthy)             3030/tcp, 50053/tcp (не се објавени)
+rd-web-1            web            Up (healthy)             3001
+```
 
 #### Топологија на RabbitMQ (management API)
 
@@ -2275,12 +2542,13 @@ reservation_owner super=false bypassrls=false
 
 | Отказ | Што се случува | Како системот се однесува |
 |---|---|---|
-| `catalog` е паднат | `GetBookingContext` и `CreateProvider` падаат за ~2 s | слотови/креирање → 503 `UPSTREAM_UNAVAILABLE`; onboarding на давател → 503 (без ред во `account_role`); постоечки резервации и payment се читаат |
-| `payment` е паднат | `reservation.held` се акумулира во `payment.events` | резервацијата се креира `PENDING`; по рестарт saga продолжува; ако hold истече, `EXPIRED` |
-| `reservation` е паднат | HTTP 503 за слотови и резервации | настаните за `reservation` чекаат во `reservation.events`; по рестарт се обработуваат |
+| `catalog` е паднат | `GetBookingContext` и `CreateProvider` не успеваат: запрен контејнер = „connection refused“ → **веднаш** 503 `UPSTREAM_UNAVAILABLE`; `catalog` што виси = 504 `UPSTREAM_TIMEOUT` по рокот од 2 s | слотови/креирање → 503 (скрипта [`catalog-down.sh`](../../scripts/demo/catalog-down.sh): 0,0 s), `/api/health/ready` → 503 `catalog: down`; onboarding на давател → 503 (без ред во `account_role`); `GET /api/me/reservations` останува 200 |
+| `payment` е паднат | `reservation.held` се акумулира во `payment.events`; рутата за плаќање враќа 503 | резервацијата се креира `PENDING`; по рестарт saga продолжува ([`payment-down.sh`](../../scripts/demo/payment-down.sh)); ако hold истече, `EXPIRED` |
+| една реплика на `reservation` е паднала | втората ги презема повиците (`round_robin`) и sweeper-от (заклучувањето се ослободува со крајот на трансакцијата) | без прекин; 11.3 |
+| `reservation` е паднат (обете реплики) | HTTP 503 за слотови и резервации | настаните за `reservation` чекаат во `reservation.events`; по рестарт се обработуваат |
 | `auth` е паднат | `ValidateSession` не успева | најава и рути со сесија → 503; јавните рути (именик) можат да работат без сесија |
 | `gateway` е паднат | прелистувачот нема влез | нема загуба на податоци; stateless |
-| `notification` е паднат | известувања се акумулираат | нема ефект врз резервации (чист потрошувач) |
+| `notification` е паднат | известувања се акумулираат во `notification.events` | нема ефект врз резервации (чист потрошувач, 4.6); по рестарт се испраќаат |
 | RabbitMQ е паднат | релејот не може да објави | податоците и outbox редовите се запишани; настаните се објавуваат по повторно поврзување (`amqp-connection-manager`) |
 | DB на сервис е паднат | сервисот не може да чита/пишува | `/health` пријавува проблем; барањата до него → 503; другите сервиси не се засегнати |
 | Дупликат порака | втор пристиг на ист `id` | `processed_message` → `ack` без ефект |
@@ -2302,7 +2570,8 @@ reservation_owner super=false bypassrls=false
 ## 14. План за имплементација
 
 Проектот е индивидуален и е поделен на независни фази (`docs/plans/`), групирани во бранови што можат да се
-извршуваат паралелно.
+извршуваат паралелно. **Сите фази D0 до D8 се завршени**; секоја фаза има „Handoff notes“ во својата датотека во
+`docs/plans/`.
 
 | Фаза | Што | Зависи од | Бран |
 |---|---|---|---|
@@ -2335,7 +2604,66 @@ reservation_owner super=false bypassrls=false
 
 **Правило за кратење на опсегот** (ако се доцни): `notification` → реплики/advisory lock → refund при откажување →
 оценки и преместување во `gateway` → целосниот Playwright паритет (остануваат само booking спецификациите). Никогаш
-не се отсекуваат: outbox, идемпотентниот потрошувач, saga-та со истекување и exclusion constraint.
+не се отсекуваат: outbox, идемпотентниот потрошувач, saga-та со истекување и exclusion constraint. Ништо од
+отсечените не мораше да се отсече: `notification`, репликите и refund при откажување се имплементирани.
+
+### 14.1 Имплементирано наспроти планирано
+
+| Планирано (`docs/plan.md`, планови на фазите) | Состојба | Забелешка / доказ |
+|---|---|---|
+| Шест сервиси (`gateway`, `auth`, `catalog`, `reservation`, `payment`, `notification`) + `web` | имплементирано | `apps/*`, `pnpm stack:up` стартува сè |
+| Исто REST API како монолитот, Playwright паритет | имплементирано | Playwright врз вистинскиот стек: 29 поминати, 1 прескокнат (сопствен skip на монолитот), десктоп и iPhone профил; нови спецификации [`paid-booking.spec.ts`](../../apps/web/e2e/paid-booking.spec.ts) |
+| Saga со плаќање (хореографија), outbox, идемпотентен потрошувач | имплементирано | 7, 8; [`happy-path.sh`](../../scripts/demo/happy-path.sh), [`smoke.sh`](../../scripts/smoke.sh) |
+| Истекување на неплатено задржување | имплементирано | [`expire.sh`](../../scripts/demo/expire.sh) |
+| Задоцнето плаќање → refund | имплементирано, две патеки | 7.6; [`late-payment.sh`](../../scripts/demo/late-payment.sh) |
+| Refund при откажување на платена | имплементирано (целосен refund, нема делумни) | 7.7 |
+| DLQ за секој потрошувач, отровна порака | имплементирано | `<svc>.events.dlq` за четирите потрошувачи; `catalog.events` е создадена, но без binding и без потрошувач |
+| DLQ алатки | имплементирано | [`scripts/dlq.sh`](../../scripts/dlq.sh), 8.6 |
+| Две реплики на `reservation`, sweeper под advisory lock | имплементирано | 11.3 |
+| Скрипти за демонстрација на откази | имплементирано, 8 скрипти | [`scripts/demo/`](../../scripts/demo/README.md), 7.11 |
+| `notification` (опционален) | имплементирано | 4.6 |
+| JSON наспроти Protobuf | измерено | 6.4, `pnpm bench` |
+| Мерење на латенција (дополнително) | измерено | 6.5, `pnpm bench:latency` |
+| Catalog read model во `reservation` | **не** е имплементирано | 15.2 |
+| Consul / Stripe test режим / Kafka споредба | **не** (Kafka само споредба на хартија, 12.2) | 15.2 |
+
+**Отстапувања од планот** (причина и последица):
+
+| Отстапување | Зошто |
+|---|---|
+| `reservation` е врзана на точно `payment.succeeded` и `payment.failed`, не на `payment.*` | wildcard-от би му доставувал `payment.refund_requested` (негов сопствен) и `payment.refunded`; 6.2 |
+| `tenantId = ""` за `account.onboarded` | давателот уште не постои; потрошувачот користи обична трансакција; 6.4 |
+| Нема `nestjs-pino`, `grpc-health-check` и Nest `ClientGrpc` | мал сопствен logger (pino), мал `HealthModule` и `createGrpcClient` (рок од 2 s не може да се постави низ генерираниот Observable клиент); [`packages/service-kit`](../../packages/service-kit) |
+| `@rd/proto` нема ts-proto енкодери (`outputEncodeMethods=false`) | Nest `Transport.GRPC` серијализира преку `@grpc/proto-loader`; ts-proto дава само типови; зато мерењето 6.4 користи ист код како вистинскиот повик |
+| Провизија што не е поставена = 0, `feeId` од нули во `reservation.held` | шемата бара непразен `feeId`; 4.4 |
+| Заклучување по давател пред exclusion constraint | без него истовремени вметнувања заглавуваа; 4.4 |
+| Политики `owner_all` / `owner_lookup` | `*_owner` не е superuser, `FORCE RLS` важи и за сопственикот; 4.5, 5.3 |
+| Кеш на сесии само за сесии со улога | првото барање по onboarding добиваше `403 ROLE_REQUIRED`; 4.1 |
+| `CANCELLED` плаќање никогаш не станува `SUCCEEDED`; задоцнетите пари се во ledger | преминот не е дозволен (`guard_payment_status`); 7.6 |
+| Sweeper под трансакциски (не сесиски) advisory lock | Prisma pool; 11.3 |
+| Запрен `catalog` дава `503`, `catalog` што виси дава `504` | во D6b запрен контејнер даваше `504` по 2 s; по D7a клиентот го разликува „connection refused“ (веднаш `503`) од рокот (`504`); 13 |
+| MockPay го враќа корисникот на `/me/reservations?paid=...` | таа е вистинската рута на веб-апликацијата |
+| `LEDGER_COMPLETED` останува во `payment.proto` | никој не ја користи, но „само додавање“ забранува бришење; 5.3 |
+
+### 14.2 Тестови и докази
+
+Тестовите што не бараат инфраструктура се во `pnpm test` (CI); тие што бараат PostgreSQL и RabbitMQ имаат посебни
+скрипти. Броевите се од извршувањата запишани во „Handoff notes“ на фазите (`docs/plans/`) и од последното
+извршување на `pnpm test` во D8.
+
+| Што | Команда | Опсег |
+|---|---|---|
+| Единечни тестови | `pnpm test` | `proto` 8, `contracts` 19, `service-kit` 54, `gateway` 9, `catalog` 6, `auth` 19, `reservation` 37, `payment` 7 |
+| e2e по сервис (вистинска база + тест vhost, други сервиси како фалсификати) | `pnpm --filter @rd/<svc> test:e2e` | `reservation` 67 (вклучува [`replicas.e2e-spec.ts`](../../apps/reservation/test/replicas.e2e-spec.ts), [`concurrency.e2e-spec.ts`](../../apps/reservation/test/concurrency.e2e-spec.ts)), `payment` 23, `gateway` 58, `catalog` 28, `auth` 28, `notification` 11 |
+| SQL тестови (RLS, права, тригери) | `pnpm --filter @rd/<svc> test:db` | [`apps/reservation/test/*.sql`](../../apps/reservation/test), [`apps/payment/test/*.sql`](../../apps/payment/test) |
+| Интеграција на брокер | `pnpm --filter @rd/service-kit test:integration` | 10, вклучува отровна порака и DLQ ([`dlq.int-spec.ts`](../../packages/service-kit/test/dlq.int-spec.ts)) |
+| Краен тест на целиот стек | [`scripts/smoke.sh http://localhost:3000`](../../scripts/smoke.sh) | завршува со `SMOKE OK` (сè од регистрација до `CONFIRMED`, `409` и `EXPIRED`) |
+| Прелистувач врз вистинскиот стек | `pnpm stack:e2e && pnpm --filter @rd/web test:e2e` | Playwright, 29 поминати |
+| Демонстрации на откази | [`scripts/demo/`](../../scripts/demo/README.md) | 8 скрипти, 7.11 |
+| Мерења | `pnpm bench`, `pnpm bench:latency` | 6.4, 6.5 |
+
+CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)): `install`, `build`, `lint`, `test`; job `service-e2e` ги
+пушта e2e и SQL тестовите врз Compose PostgreSQL и RabbitMQ; Playwright е рачно (`workflow_dispatch`).
 
 ---
 
@@ -2344,19 +2672,46 @@ reservation_owner super=false bypassrls=false
 | Ризик / ограничување | Влијание | Одговор |
 |---|---|---|
 | Една PostgreSQL инстанца | заедничка точка на откажување; не е вистинска изолација на ресурси | логичка изолација (база + улога по сервис); во продукција би биле посебни инстанци |
-| Rate limit и кеш на сесии во меморија (по инстанца) | со повеќе реплики на `gateway` лимитите не се глобални | прифатливо за демо; Redis подоцна |
-| Sweeper на една инстанца (до D7a) | со повеќе реплики би истекувале двојно | D7a: Postgres advisory lock; outbox relay е веќе безбеден (`SKIP LOCKED`) |
+| Rate limit и кеш на сесии во меморија (по инстанца) | со повеќе реплики на `gateway` лимитите не се глобални (`gateway` работи во една инстанца) | прифатливо за демо; Redis подоцна (15.2) |
+| Sweeper и релеј во повеќе реплики | двојно истекување/објавување | **решено:** advisory lock + `SKIP LOCKED`, тест `replicas.e2e-spec.ts` (11.3) |
 | Доверба меѓу сервиси преку метаподатоци | ако некој стигне до внатрешна мрежа, може да се претстави како корисник | `gateway` е единствен јавен влез; идеја за mTLS/потпишан токен ако има време |
 | MockPay е симулиран провајдер | нема вистинска наплата, ниту PCI опсег | интерфејсот (checkout + потпишан webhook) е ист; Stripe test режим е дополнителна цел |
-| Синхрона зависност `reservation → catalog` | недостапност на `catalog` го запира резервирањето | рок 2 s и јасна 503; D8: read model од настани |
+| Синхрона зависност `reservation → catalog` | недостапност на `catalog` го запира резервирањето; секој слот/резервација плаќа еден gRPC повик (мерено, 6.5) | рок 2 s и јасна 503; read model од настани е идна работа (15.2) |
 | Мала неконзистентност помеѓу читање на правила и трансакција | резервација може да користи малку застарени правила | snapshot-от ја чува вистинската цена; прифатено (9.5) |
 | Обем на проектот (индивидуален) | ризик од недовршување | независни фази, бранови и правило за кратење (14) |
 | Тешко дебагирање низ сервиси | долги истраги | `correlationId` во секој лог, настан и повик од првиот ден |
-| ER дијаграмите и табелите се изведени од плановите, не од готови Prisma шеми | можни мали разлики во имиња на колони | сервисите се градат паралелно со документот; D8 ги проверува против конечните шеми |
-| Враќање на пари при откажување на платена резервација не е во прв ред | до D7a `payment` ги затвора само `PENDING` плаќањата | D7a; задоцнетото плаќање (7.6) веќе се враќа |
+| ER дијаграмите и табелите во 5.3 | **решено:** проверени против конечните Prisma шеми и миграции (D8) | `apps/*/prisma/schema.prisma` |
+| Враќање на пари при откажување на платена резервација | **решено:** целосен refund (7.7), без делумни | `payment.e2e-spec.ts` |
 | Две патеки на задоцнето плаќање | различен краен статус на `payment` (`CANCELLED` наспроти `REFUNDED`) | ledger е извор на вистината; двата завршуваат со `payment.refunded` |
 | Само една валута на резервација, без конверзија | мешани валути → `MIXED_CURRENCY` | правило на домен од монолитот |
 | Нема делумни враќања | давател откажува = целосен refund | поедноставување |
+| Rate limit на резервации ги брои и одбиените барања | 10 истовремени барања за ист термин (`race.sh`) го трошат лимитот на сметката од 10/min | скриптата чека чист прозорец; прифатливо (заштита од злоупотреба) |
+| `grpc-js` повторно го решава DNS само при прекин на конекција | реплика стартувана подоцна не добива сообраќај веднаш | за демо се стартуваат заедно; 11.3 |
+| Sweeper работи еднаш во минута | неплатено задржување може да истече со доцнење до ~2 минути | `expire.sh` чека до 150 s |
+| Една PostgreSQL инстанца и еден RabbitMQ, без кластер | нема висока достапност на инфраструктурата | компромис за училишен проект |
+
+### 15.1 Ограничувања
+
+- Системот е демо на еден хост (Docker Compose), не production: нема TLS, mTLS меѓу сервисите, тајни менаџер или
+  автоматизирано скалирање; тајните во `.env.compose` се само за dev.
+- `gateway`, `auth`, `catalog`, `payment` и `notification` работат во по една инстанца; само `reservation` е
+  докажано во повеќе реплики.
+- Мерењата во 6.4 и 6.5 се од една машина (WSL2), без паралелен товар; служат за ред на големина, не за капацитет.
+- MockPay нема вистинска наплата ни PCI опсег; износите се во `EUR`/`MKD`, без конверзија и без делумни враќања.
+- Евентуалната конзистентност е видлива: кратко `PENDING` по плаќање, до 2 s UI опрашување (8.5, 9.4).
+
+### 15.2 Идна работа
+
+| Идеја | Што носи | Цена / забелешка |
+|---|---|---|
+| **Read model на `catalog` во `reservation`** (потрошува `catalog.*` настани) | ја отстранува синхроната зависност и ја зголемува достапноста на резервирањето (6.5 покажува колку чини повикот); опашката `catalog.events` веќе е создадена | `catalog` мора да објавува настани (outbox веќе постои); ново ниво на евентуална конзистентност на правилата |
+| **Consul** (или Eureka) наместо Compose DNS | вистинско откривање, health-aware рутирање, повеќе хостови | дополнителна компонента; клиентите на `createGrpcClient` би добивале адреси од registry; 11.1 |
+| **Stripe test режим** зад истиот интерфејс | вистински checkout и потпишан webhook | MockPay веќе ја има истата форма (checkout + HMAC webhook); потребен е нов адаптер и тајни |
+| **Outbox преку CDC / Debezium** наместо polling релеј | помала латенција и нула polling, настаните се читаат од WAL | дополнителна инфраструктура (Kafka Connect); polling релејот е едноставен и доволен (≤ 1 s) |
+| **Kafka наместо RabbitMQ** (или покрај него) | replay и аналитика врз историја на настани | цена на кластер и сопствен retry/DLQ; споредба во 12.2 |
+| **Redis за rate limit и кеш на сесии** | глобални лимити со повеќе реплики на `gateway` | уште една компонента |
+| **mTLS / потпишани токени меѓу сервисите** | ја затвора границата на доверба од 10 | управување со сертификати |
+| **Делумни враќања, повеќе валути** | поблиску до вистински платен систем | промена на домен и ledger |
 
 ---
 

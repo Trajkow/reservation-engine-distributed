@@ -7,9 +7,9 @@ flowchart TB
   subgraph svc["Сервиси (NestJS)"]
     auth["auth<br/>HTTP :3010, gRPC :50051"]
     catalog["catalog<br/>HTTP :3020, gRPC :50052"]
-    reservation["reservation<br/>HTTP :3030, gRPC :50053"]
+    reservation["reservation (2 реплики)<br/>HTTP :3030, gRPC :50053"]
     payment["payment<br/>HTTP :3040, gRPC :50054<br/>+ MockPay"]
-    notification["notification<br/>HTTP :3050<br/>(опционален)"]
+    notification["notification<br/>HTTP :3050"]
   end
   mq[("RabbitMQ<br/>exchange reservation.events")]
   subgraph pg["PostgreSQL 16 (една инстанца, :5433 на хост)"]
