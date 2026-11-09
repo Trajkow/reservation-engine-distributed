@@ -98,7 +98,7 @@ export function ProviderPage({ slug }: { slug: string }) {
                         <span className="text-headline">{s.title}</span>
                         <span className="text-subhead text-muted-foreground">
                           {s.duration} min
-                          {s.paymentMode === "PAY_ON_SITE" ? " · pay on site" : ""}
+                          {s.paymentMode === "PAY_ON_SITE" ? " · pay on site" : s.paymentMode === "PAY_UPFRONT" ? " · pay online" : ""}
                         </span>
                         {otherCurrency ? (
                           <span className="text-footnote text-muted-foreground">Can&apos;t be combined: different currency</span>

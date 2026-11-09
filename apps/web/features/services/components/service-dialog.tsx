@@ -14,7 +14,7 @@ import { CURRENCY_LABELS, currencySchema } from "@/lib/schemas/currency";
 import { selectablePaymentModes, serviceFormSchema, type Service, type ServiceForm } from "@/lib/schemas/provider";
 import { useCreateService, useUpdateService } from "../hooks";
 
-const PAYMENT_LABELS = { FREE: "Free", PAY_ON_SITE: "Pay on site" } as const;
+const PAYMENT_LABELS = { FREE: "Free", PAY_ON_SITE: "Pay on site", PAY_UPFRONT: "Pay upfront" } as const;
 const FIELDS = ["title", "price", "duration", "bufferMinutes", "paymentMode", "currency"] as const;
 
 function defaults(service: Service | null): ServiceForm {
@@ -25,8 +25,7 @@ function defaults(service: Service | null): ServiceForm {
     duration: service.duration,
     bufferMinutes: service.bufferMinutes,
     currency: service.currency,
-    // PAY_UPFRONT cannot exist yet; fall back so the select always has a valid value.
-    paymentMode: service.paymentMode === "PAY_ON_SITE" ? "PAY_ON_SITE" : "FREE",
+    paymentMode: service.paymentMode,
   };
 }
 

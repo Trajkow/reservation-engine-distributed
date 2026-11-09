@@ -77,6 +77,7 @@ export function reservationJson(r: reservation.Reservation) {
     price: r.price,
     currency: r.currency,
     services: r.services.map((s) => ({id: s.id, title: s.title})),
+    paymentMode: r.paymentMode,
   };
 }
 
@@ -91,6 +92,7 @@ export function providerReservationJson(r: reservation.ProviderReservationItem, 
     currency: r.currency,
     consumer,
     services: r.services.map((s) => ({id: s.id, title: s.title})),
+    paymentMode: r.paymentMode,
   };
 }
 
@@ -106,6 +108,7 @@ export function consumerReservationJson(r: reservation.ConsumerReservationItem) 
     currency: r.currency,
     services: r.services.map((s) => ({id: s.id, title: s.title})),
     rated: r.rated,
+    paymentMode: r.paymentMode,
   };
 }
 

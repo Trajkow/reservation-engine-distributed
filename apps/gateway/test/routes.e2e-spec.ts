@@ -366,6 +366,7 @@ describe('reservations', () => {
       price: '15.00',
       currency: 'EUR',
       services: [{id: SERVICE_ID_LOCAL, title: 'Cut'}],
+      paymentMode: 'FREE',
     });
     const c = calls(t, 'reservation', 'createReservation').at(-1)!;
     expect(c.request).toMatchObject({providerId: PROVIDER_ID, consumerId: CONSUMER_ID, serviceIds: [SERVICE_ID_LOCAL], idempotencyKey: 'k1'});
@@ -435,6 +436,7 @@ describe('reservations', () => {
         currency: 'EUR',
         consumer: {name: 'Ana', email: 'ana@x.test'},
         services: [{id: 's', title: 'Cut'}],
+        paymentMode: 'FREE',
       },
     ]);
     expect(calls(t, 'reservation', 'listProviderReservations').at(-1)!.request).toMatchObject({providerId: PROVIDER_ID, statuses: ['PENDING', 'CONFIRMED']});
@@ -468,6 +470,7 @@ describe('reservations', () => {
       currency: 'EUR',
       services: [{id: 's', title: 'Cut'}],
       rated: true,
+      paymentMode: 'FREE',
     });
     expect(calls(t, 'auth', 'getConsumerNames').length).toBe(before);
     expect((await get('/api/me/reservations', COOKIE.provider)).status).toBe(403);

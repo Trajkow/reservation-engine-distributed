@@ -37,7 +37,7 @@ export async function apiOnboardConsumer(ctx: BrowserContext, name = "Consumer")
   return account;
 }
 
-export type ServiceInput = { title: string; price?: string; duration?: number; bufferMinutes?: number; currency?: "EUR" | "MKD" };
+export type ServiceInput = { title: string; price?: string; duration?: number; bufferMinutes?: number; currency?: "EUR" | "MKD"; paymentMode?: "FREE" | "PAY_ON_SITE" | "PAY_UPFRONT" };
 export type SetupOptions = {
   name?: string;
   slug?: string;
@@ -46,6 +46,7 @@ export type SetupOptions = {
   hours?: { start: string; end: string } | false;
   autoConfirm?: boolean;
   cancellationCutoffMinutes?: number;
+  pendingHoldMinutes?: number;
   timeZone?: string;
 };
 export type ProviderAccount = Account & { slug: string; services: { id: string; title: string }[] };
@@ -68,7 +69,7 @@ export async function apiOnboardProvider(ctx: BrowserContext, opts: SetupOptions
   }
   await ok(
     await ctx.request.patch("/api/provider/settings", {
-      data: { autoConfirm: opts.autoConfirm ?? true, cancellationCutoffMinutes: opts.cancellationCutoffMinutes ?? 0, minNoticeMinutes: 0 },
+      data: { autoConfirm: opts.autoConfirm ?? true, cancellationCutoffMinutes: opts.cancellationCutoffMinutes ?? 0, minNoticeMinutes: 0, ...(opts.pendingHoldMinutes ? { pendingHoldMinutes: opts.pendingHoldMinutes } : {}) },
     }),
     "settings",
   );
@@ -76,7 +77,7 @@ export async function apiOnboardProvider(ctx: BrowserContext, opts: SetupOptions
   for (const s of opts.services ?? [{ title: "Haircut" }]) {
     const created = await ok<{ id: string }>(
       await ctx.request.post("/api/provider/services", {
-        data: { title: s.title, price: s.price ?? "20.00", duration: s.duration ?? 60, bufferMinutes: s.bufferMinutes ?? 0, currency: s.currency ?? "EUR" },
+        data: { title: s.title, price: s.price ?? "20.00", duration: s.duration ?? 60, bufferMinutes: s.bufferMinutes ?? 0, currency: s.currency ?? "EUR", paymentMode: s.paymentMode ?? "FREE" },
       }),
       `service ${s.title}`,
     );

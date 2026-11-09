@@ -21,6 +21,7 @@ export function homeFor(role: Role | null): string {
  */
 export function safeNext(next: string | null | undefined): string | null {
   if (!next || !next.startsWith("/") || next.startsWith("//")) return null;
+  // oxlint-disable-next-line no-control-regex -- rejecting control characters is the point
   if (/[\\\u0000-\u001f\u007f]/.test(next)) return null;
   try {
     if (new URL(next, "http://placeholder.invalid").origin !== "http://placeholder.invalid") return null;

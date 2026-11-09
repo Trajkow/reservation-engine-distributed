@@ -30,6 +30,8 @@ export function setupProvider(
     bufferMinutes?: number;
     paymentMode?: FakeService['paymentMode'];
     feeAmount?: string;
+    /** The provider has no fee row: catalog leaves `fee` unset. */
+    noFee?: boolean;
     price?: string;
   } = {},
 ): Setup {
@@ -37,7 +39,7 @@ export function setupProvider(
     autoConfirm: opts.autoConfirm ?? true,
     cancellationCutoffMinutes: opts.cutoffMinutes ?? 0,
     pendingHoldMinutes: opts.holdMinutes ?? 15,
-    fee: {id: `fee_${randomUUID()}`, amount: opts.feeAmount ?? '0.00'},
+    fee: opts.noFee ? null : {id: `fee_${randomUUID()}`, amount: opts.feeAmount ?? '0.00'},
   });
   const service = h.catalog.addService(p, {
     duration: opts.duration ?? 60,

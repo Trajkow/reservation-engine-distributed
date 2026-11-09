@@ -11,7 +11,7 @@ type Entry = {actor: Actor; expiresAt: number};
 const MAX_ENTRIES = 10_000;
 
 /**
- * Cookie header -> actor via `Auth.ValidateSession`. Positive results are cached (default 30 s, capped by the session's
+ * Cookie header -> actor via `Auth.ValidateSession`. Positive results with a role are cached (default 30 s, capped by the session's
  * own expiry), negatives never. The cache key is the session-token cookie value (so unrelated cookies changing do not
  * miss, and sign-out can drop exactly that session), else a hash of the whole header.
  */
@@ -54,7 +54,8 @@ export class SessionService {
     };
     const sessionEnd = fromTimestampOpt(session.expiresAt)?.getTime();
     const ttl = Math.min(this.config.SESSION_CACHE_TTL_MS, sessionEnd ? sessionEnd - Date.now() : Infinity);
-    if (ttl > 0) {
+    // Not-onboarded sessions (no role) are never cached: the very next request after onboarding must see the new role.
+    if (ttl > 0 && actor.role) {
       if (this.cache.size >= MAX_ENTRIES) this.evict();
       this.cache.set(key, {actor, expiresAt: Date.now() + ttl});
     }

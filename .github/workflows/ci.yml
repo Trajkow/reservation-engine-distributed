@@ -1,6 +1,7 @@
 name: CI
 
 on:
+  workflow_dispatch:
   push:
     branches: [main]
   pull_request:
@@ -18,4 +19,48 @@ jobs:
       - run: pnpm build
       - run: pnpm lint
       - run: pnpm test
-      # TODO: add Postgres + RabbitMQ service containers when e2e tests appear (later phases).
+
+  # Per-service e2e and SQL tests against the shared Compose infra (init.sql and the RabbitMQ definitions are
+  # mounted by Compose, which service containers cannot do).
+  service-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: pnpm infra:up
+      - run: pnpm --filter @rd/service-kit test:integration
+      - run: pnpm --filter @rd/auth test:e2e
+      - run: pnpm --filter @rd/auth test:db
+      - run: pnpm --filter @rd/catalog test:e2e
+      - run: pnpm --filter @rd/catalog test:db
+      - run: pnpm --filter @rd/reservation test:e2e
+      - run: pnpm --filter @rd/reservation test:db
+      - run: pnpm --filter @rd/payment test:e2e
+      - run: pnpm --filter @rd/payment test:db
+      - run: pnpm --filter @rd/gateway test:e2e
+
+  # Full stack + smoke + Playwright. Slow (builds six images), so manual only.
+  browser:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: corepack enable
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm stack:e2e
+      - run: docker compose -f infra/docker-compose.yml --profile app ps
+      - run: npx playwright install --with-deps chromium
+        working-directory: apps/web
+      - run: pnpm --filter @rd/web test:e2e
+      - if: always()
+        run: pnpm stack:down

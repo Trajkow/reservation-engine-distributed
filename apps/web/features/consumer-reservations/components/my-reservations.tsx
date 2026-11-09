@@ -14,6 +14,8 @@ import type { ConsumerReservation } from "@/lib/schemas/reservations";
 import { detectTimeZone, formatInstant } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { useMyReservations } from "../hooks";
+import { PayNow } from "./pay-now";
+import { PaymentReturnToast } from "./payment-return-toast";
 import { CancelDialog, RateDialog, RescheduleDialog } from "./reservation-dialogs";
 
 type Dialog = { kind: "cancel" | "reschedule" | "rate"; reservation: ConsumerReservation } | null;
@@ -60,9 +62,10 @@ export function MyReservations() {
         {r.status === "PENDING" && r.expiresAt ? (
           <p className="flex items-start gap-2 text-subhead text-foreground/80">
             <Clock className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            Awaiting confirmation until {formatInstant(r.expiresAt, tz)}
+            {r.paymentMode === "PAY_UPFRONT" ? "Pay before" : "Awaiting confirmation until"} {formatInstant(r.expiresAt, tz)}
           </p>
         ) : null}
+        {r.status === "PENDING" && r.paymentMode === "PAY_UPFRONT" ? <PayNow reservation={r} /> : null}
         {upcomingTab ? (
           <div className="flex flex-wrap gap-2">
             <Button variant="glass" onClick={() => setDialog({ kind: "reschedule", reservation: r })}>
@@ -93,6 +96,7 @@ export function MyReservations() {
 
   return (
     <>
+      <PaymentReturnToast />
       <Tabs defaultValue="upcoming">
         <TabsList className="w-full sm:w-fit">
           <TabsTrigger value="upcoming">Upcoming ({upcoming.length})</TabsTrigger>

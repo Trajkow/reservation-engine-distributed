@@ -47,8 +47,8 @@ export const serviceSchema = z.object({
 });
 export type Service = z.infer<typeof serviceSchema>;
 
-/** `PAY_UPFRONT` is rejected by the backend (payments deferred), so the UI only offers these two. */
-export const selectablePaymentModes = ["FREE", "PAY_ON_SITE"] as const;
+/** All three modes: catalog accepts `PAY_UPFRONT` now that the payment saga exists. */
+export const selectablePaymentModes = ["FREE", "PAY_ON_SITE", "PAY_UPFRONT"] as const;
 
 export const serviceFormSchema = z.object({
   title: z.string().trim().min(1, "Enter a title").max(120, "At most 120 characters"),
