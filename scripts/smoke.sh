@@ -62,7 +62,8 @@ FROM="$(date -u -d '+1 day' +%F)"
 TO="$(date -u -d '+2 day' +%F)"
 SLOTS="$(req "$CJAR" 200 GET "/api/providers/$SLUG/slots?serviceIds=$SERVICE_ID&from=$FROM&to=$TO")"
 SLOT1="$(echo "$SLOTS" | jq -r '.slots[0].startAt')"
-SLOT2="$(echo "$SLOTS" | jq -r '.slots[2].startAt')"
+# the first slot that starts after the 60-minute service of slot 1 has ended (slots are on a finer grid)
+SLOT2="$(echo "$SLOTS" | jq -r --arg s "$SLOT1" '[.slots[] | select((.startAt | fromdate) >= (($s | fromdate) + 3600))][0].startAt')"
 [ "$SLOT1" != null ] && [ "$SLOT2" != null ] || fail "not enough slots: $SLOTS"
 echo "slot 1 $SLOT1, slot 2 $SLOT2"
 
