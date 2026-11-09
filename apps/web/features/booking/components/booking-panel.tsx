@@ -70,8 +70,9 @@ export function BookingPanel({ slug, providerTz, services }: { slug: string; pro
         {booked.status === "PENDING" && booked.expiresAt ? (
           <p className="flex items-start gap-2 text-foreground/90">
             <Clock className="mt-0.5 size-4 shrink-0 text-warning" aria-hidden />
-            Awaiting confirmation from the provider until {formatInstant(booked.expiresAt, tz)}. The time is held for you
-            until then.
+            {booked.paymentMode === "PAY_UPFRONT"
+              ? `Pay before ${formatInstant(booked.expiresAt, tz)} to keep this time. Open my reservations to pay.`
+              : `Awaiting confirmation from the provider until ${formatInstant(booked.expiresAt, tz)}. The time is held for you until then.`}
           </p>
         ) : (
           <p className="text-foreground/90">Your reservation is confirmed.</p>

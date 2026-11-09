@@ -77,7 +77,9 @@ export function ReservationRow({
   inlineConfirm?: boolean;
 }) {
   const started = Date.parse(r.startAt) <= now;
-  const canConfirm = r.status === "PENDING";
+  // PAY_UPFRONT holds are confirmed by the payment, never by the provider.
+  const awaitingPayment = r.status === "PENDING" && r.paymentMode === "PAY_UPFRONT";
+  const canConfirm = r.status === "PENDING" && !awaitingPayment;
   const canNoShow = r.status === "CONFIRMED" && started;
   const canCancel = r.status === "PENDING" || r.status === "CONFIRMED";
   const menuConfirm = canConfirm && !inlineConfirm;
@@ -95,7 +97,9 @@ export function ReservationRow({
           {r.services.map((s) => s.title).join(", ")} &middot; {formatMoney(r.price, r.currency)}
         </p>
         {r.status === "PENDING" && r.expiresAt ? (
-          <p className="truncate text-footnote text-warning">Hold until {formatInstant(r.expiresAt, tz)}</p>
+          <p className="truncate text-footnote text-warning">
+            {awaitingPayment ? "Awaiting payment until" : "Hold until"} {formatInstant(r.expiresAt, tz)}
+          </p>
         ) : null}
       </div>
       <div className="flex shrink-0 flex-col items-end gap-1.5 sm:flex-row sm:items-center sm:gap-2">

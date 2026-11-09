@@ -3,6 +3,7 @@
 // ratings.service.ts, reschedule-reservation.use-case.ts) and backend/src/modules/providers/services/directory.service.ts.
 import { z } from "zod";
 import { currencySchema } from "@/lib/schemas/currency";
+import { paymentModeSchema } from "@/lib/schemas/provider";
 
 export const reservationStatusSchema = z.enum(["PENDING", "CONFIRMED", "COMPLETED", "CANCELLED", "EXPIRED", "NO_SHOW"]);
 export type ReservationStatus = z.infer<typeof reservationStatusSchema>;
@@ -20,6 +21,7 @@ export const reservationSchema = z.object({
   price: z.string(),
   currency: currencySchema,
   services: z.array(serviceRefSchema),
+  paymentMode: paymentModeSchema.optional(),
 });
 export type Reservation = z.infer<typeof reservationSchema>;
 
@@ -36,6 +38,7 @@ export const providerReservationSchema = z.object({
   currency: currencySchema,
   consumer: z.object({ name: z.string(), email: z.string() }),
   services: z.array(serviceRefSchema),
+  paymentMode: paymentModeSchema,
 });
 export type ProviderReservation = z.infer<typeof providerReservationSchema>;
 
@@ -50,6 +53,7 @@ export const consumerReservationSchema = z.object({
   currency: currencySchema,
   services: z.array(serviceRefSchema),
   rated: z.boolean(),
+  paymentMode: paymentModeSchema,
 });
 export type ConsumerReservation = z.infer<typeof consumerReservationSchema>;
 
@@ -117,3 +121,15 @@ export const profileFormSchema = z.object({
     .refine((v) => v === "" || v <= new Date().toISOString().slice(0, 10), "Cannot be in the future"),
 });
 export type ProfileForm = z.infer<typeof profileFormSchema>;
+
+/** `GET /api/reservations/:id/payment` (distributed backend only): the payment a PAY_UPFRONT hold waits for. */
+export const paymentSchema = z.object({
+  id: z.string(),
+  reservationId: z.string(),
+  status: z.enum(["PENDING", "SUCCEEDED", "FAILED", "CANCELLED", "REFUNDED"]),
+  amount: z.string(),
+  currency: currencySchema,
+  checkoutUrl: z.string().nullable(),
+  expiresAt: z.string().nullable(),
+});
+export type Payment = z.infer<typeof paymentSchema>;
