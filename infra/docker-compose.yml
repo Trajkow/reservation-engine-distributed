@@ -67,6 +67,11 @@ services:
       rabbitmq: {condition: service_healthy}
 
   # owned by phase D6a
+  payment-migrate:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/payment/Dockerfile, target: migrate}
+    environment: {MIGRATE_DATABASE_URL: 'postgresql://payment_owner:payment_owner@postgres:5432/payment_db'}
+    depends_on: {postgres: {condition: service_healthy}}
   payment:
     profiles: ['app']
     build: {context: .., dockerfile: apps/payment/Dockerfile}
@@ -74,6 +79,7 @@ services:
     env_file:
       - {path: ../apps/payment/.env.compose, required: false}
     depends_on:
+      payment-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 

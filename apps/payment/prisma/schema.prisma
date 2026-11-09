@@ -1,0 +1,136 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["payment"]
+}
+
+enum PaymentStatus {
+  PENDING
+  SUCCEEDED
+  FAILED
+  CANCELLED
+  REFUNDED
+
+  @@schema("payment")
+}
+
+enum LedgerStatus {
+  PENDING
+  SUCCEEDED
+  COMPLETED
+  FAILED
+  REFUNDED
+
+  @@schema("payment")
+}
+
+enum Currency {
+  EUR
+  MKD
+
+  @@schema("payment")
+}
+
+enum ClosureStatus {
+  EXPIRED
+  CANCELLED
+
+  @@schema("payment")
+}
+
+model Payment {
+  id            String        @id
+  providerId    String        @map("provider_id")
+  reservationId String        @unique @map("reservation_id")
+  consumerId    String        @map("consumer_id")
+  /// = payment_service_ref of the monolith; null for a payment created already CANCELLED (no checkout).
+  checkoutRef   String?       @unique @map("checkout_ref")
+  amount        Decimal       @db.Decimal(12, 2)
+  feeAmount     Decimal       @default(0) @map("fee_amount") @db.Decimal(12, 2)
+  currency      Currency
+  status        PaymentStatus @default(PENDING)
+  expiresAt     DateTime?     @map("expires_at") @db.Timestamptz(6)
+  /// Correlation id of the reservation.held that created it; later events of the saga reuse it.
+  correlationId String        @map("correlation_id") @db.Uuid
+  createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  ledgers Ledger[]
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("payment")
+  @@schema("payment")
+}
+
+model Ledger {
+  id            String       @id
+  providerId    String       @map("provider_id")
+  consumerId    String       @map("consumer_id")
+  paymentId     String       @map("payment_id")
+  reservationId String       @map("reservation_id")
+  amount        Decimal      @db.Decimal(12, 2)
+  platformFee   Decimal      @map("platform_fee") @db.Decimal(12, 2)
+  serviceCost   Decimal      @map("service_cost") @db.Decimal(12, 2)
+  currency      Currency
+  status        LedgerStatus
+  createdAt     DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [providerId, paymentId], references: [providerId, id], onDelete: NoAction)
+
+  @@unique([providerId, id])
+  @@index([providerId, createdAt])
+  @@index([paymentId])
+  @@map("ledger")
+  @@schema("payment")
+}
+
+model WebhookEvent {
+  eventId    String   @id @map("event_id")
+  ref        String
+  outcome    String
+  providerId String?  @map("provider_id")
+  receivedAt DateTime @default(now()) @map("received_at") @db.Timestamptz(6)
+
+  @@map("webhook_event")
+  @@schema("payment")
+}
+
+/// reservation.expired / reservation.cancelled seen before reservation.held (out-of-order delivery).
+model ReservationClosure {
+  reservationId String        @id @map("reservation_id")
+  providerId    String        @map("provider_id")
+  status        ClosureStatus
+  closedAt      DateTime      @default(now()) @map("closed_at") @db.Timestamptz(6)
+
+  @@index([providerId])
+  @@map("reservation_closure")
+  @@schema("payment")
+}
+
+// service-kit writes these two with raw SQL; declared so `prisma migrate diff` does not try to drop them.
+model Outbox {
+  id          String    @id @db.Uuid
+  routingKey  String    @map("routing_key")
+  payload     Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+
+  @@map("outbox")
+  @@schema("payment")
+}
+
+model ProcessedMessage {
+  messageId   String   @id @map("message_id") @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@map("processed_message")
+  @@schema("payment")
+}
