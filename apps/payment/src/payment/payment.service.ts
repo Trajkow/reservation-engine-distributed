@@ -65,14 +65,15 @@ export class PaymentService {
 
   /**
    * `PENDING -> CANCELLED`. No ledger row (the PENDING row stays as the history of the opened checkout; only the
-   * status changes, our choice). Already paid: nothing here; the reservation side asks for a refund
-   * (`payment.refund_requested`) when it needs one. No payment yet: remember the closure (out-of-order delivery).
+   * status changes, our choice). Paid + CANCELLED: full refund (`REFUNDED`, ledger row, `payment.refunded {CANCELLED}`). Paid + EXPIRED can't happen (only PENDING holds expire); a late
+   * payment is refunded through `payment.refund_requested`. No payment yet: remember the closure (out-of-order delivery).
    */
   async onClosed(
     reservationId: string,
     providerId: string,
     closure: 'EXPIRED' | 'CANCELLED',
     tx: Tx,
+    ctx?: Ctx,
   ): Promise<void> {
     const found = await tx.payment.findUnique({where: {reservationId}});
     if (!found) {
@@ -90,8 +91,9 @@ export class PaymentService {
       return;
     }
     if (found.status === 'SUCCEEDED' && closure === 'CANCELLED') {
-      // TODO(D7a): refund a paid booking that the consumer or provider cancels (payment.refunded {reason: 'CANCELLED'}).
-      this.log.warn(`reservation ${reservationId} cancelled after payment succeeded: refund is D7a, nothing done`);
+      // Paid booking cancelled by the consumer (before the cutoff) or the provider: always a full refund (no partial
+      // refunds, the cancellation rules themselves are enforced by the reservation service).
+      await this.refund(tx, found, 'CANCELLED', ctx ?? this.ctxOf(found));
     }
   }
 

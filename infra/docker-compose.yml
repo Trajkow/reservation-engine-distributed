@@ -82,7 +82,11 @@ services:
   reservation:
     profiles: ['app']
     build: {context: .., dockerfile: apps/reservation/Dockerfile}
-    ports: ['3030:3030', '50053:50053']
+    # Two replicas (D7a): the Compose DNS name `reservation` resolves to both containers and the gRPC clients
+    # (service-kit `createGrpcClient`, round_robin) spread calls over them. Replicas cannot share fixed host ports, so
+    # 3030/50053 are not published; use `docker compose exec` or the gateway. Scale with RESERVATION_REPLICAS=n.
+    deploy: {replicas: '${RESERVATION_REPLICAS:-2}'}
+    expose: ['3030', '50053']
     env_file:
       - {path: ../apps/reservation/.env.compose, required: false}
     depends_on:

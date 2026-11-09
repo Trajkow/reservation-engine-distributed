@@ -42,3 +42,8 @@ publisher -> reservation.events --key--> svc.events (x-dead-letter-exchange=rese
 The consumer sets the message `expiration` (TTL) per attempt when republishing to the retry exchange. The retry queue
 dead-letters through the default exchange straight into the service's own queue, so other subscribers never see the
 retry.
+
+## Dead letters
+
+`scripts/dlq.sh list|replay|purge <svc>` (curl + jq over the management API). Replay republishes the message to
+`reservation.events` with its original routing key and a reset `x-attempt`, so it gets the full 3 retries again.
