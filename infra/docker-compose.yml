@@ -69,6 +69,11 @@ services:
       rabbitmq: {condition: service_healthy}
 
   # owned by phase D5
+  reservation-migrate:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/reservation/Dockerfile, target: migrate}
+    environment: {MIGRATE_DATABASE_URL: 'postgresql://reservation_owner:reservation_owner@postgres:5432/reservation_db'}
+    depends_on: {postgres: {condition: service_healthy}}
   reservation:
     profiles: ['app']
     build: {context: .., dockerfile: apps/reservation/Dockerfile}
@@ -76,6 +81,7 @@ services:
     env_file:
       - {path: ../apps/reservation/.env.compose, required: false}
     depends_on:
+      reservation-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 
