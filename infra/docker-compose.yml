@@ -34,6 +34,11 @@ services:
   # Application services: `docker compose --profile app up`. Dockerfiles arrive with their phases.
 
   # owned by phase D3a
+  auth-migrate:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/auth/Dockerfile, target: migrate}
+    environment: {MIGRATE_DATABASE_URL: 'postgresql://auth_owner:auth_owner@postgres:5432/auth_db'}
+    depends_on: {postgres: {condition: service_healthy}}
   auth:
     profiles: ['app']
     build: {context: .., dockerfile: apps/auth/Dockerfile}
@@ -41,6 +46,7 @@ services:
     env_file:
       - {path: ../apps/auth/.env.compose, required: false}
     depends_on:
+      auth-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 
