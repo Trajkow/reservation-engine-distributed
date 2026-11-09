@@ -43,6 +43,7 @@ jobs:
       - run: pnpm --filter @rd/reservation test:db
       - run: pnpm --filter @rd/payment test:e2e
       - run: pnpm --filter @rd/payment test:db
+      - run: pnpm --filter @rd/notification test:e2e
       - run: pnpm --filter @rd/gateway test:e2e
 
   # Full stack + smoke + Playwright. Slow (builds six images), so manual only.

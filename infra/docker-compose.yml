@@ -139,15 +139,21 @@ services:
     depends_on:
       gateway: {condition: service_healthy}
 
-  # owned by phase D7b
+  # owned by phase D7b (pure consumer of notification.events; nothing depends on it)
+  notification-migrate:
+    profiles: ['app']
+    restart: 'no'
+    build: {context: .., dockerfile: apps/notification/Dockerfile, target: migrate}
+    environment: {MIGRATE_DATABASE_URL: 'postgresql://notification_owner:notification_owner@postgres:5432/notification_db'}
+    depends_on: {postgres: {condition: service_healthy}}
   notification:
-    # no Dockerfile until D7b: own profile so `--profile app` does not try to build it (D7b moves it to 'app')
-    profiles: ['notification']
+    profiles: ['app']
     build: {context: .., dockerfile: apps/notification/Dockerfile}
     ports: ['3050:3050']
     env_file:
       - {path: ../apps/notification/.env.compose, required: false}
     depends_on:
+      notification-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 
