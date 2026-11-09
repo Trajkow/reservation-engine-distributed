@@ -51,6 +51,12 @@ services:
       rabbitmq: {condition: service_healthy}
 
   # owned by phase D3b
+  catalog-migrate:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/catalog/Dockerfile, target: migrate}
+    environment: {MIGRATE_DATABASE_URL: 'postgresql://catalog_owner:catalog_owner@postgres:5432/catalog_db'}
+    depends_on:
+      postgres: {condition: service_healthy}
   catalog:
     profiles: ['app']
     build: {context: .., dockerfile: apps/catalog/Dockerfile}
@@ -58,6 +64,7 @@ services:
     env_file:
       - {path: ../apps/catalog/.env.compose, required: false}
     depends_on:
+      catalog-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 
