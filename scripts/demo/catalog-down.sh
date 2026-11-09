@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Demo 4: catalog is down. The gateway fails fast (2 s deadline: 504 UPSTREAM_TIMEOUT on slots/booking, readiness 503
+# Demo 4: catalog is down. The gateway fails fast (503 UPSTREAM_UNAVAILABLE when the container is stopped, 504 UPSTREAM_TIMEOUT after the 2 s deadline if it hangs; readiness 503
 # catalog: down) instead of hanging; everything works again after catalog restarts.
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

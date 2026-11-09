@@ -7,6 +7,7 @@ set -euo pipefail
 demo_accounts
 set_hold_minutes 15
 restart_on_exit payment
+wait_booking_window
 
 step "stop the payment service"
 docker stop "$PROJECT-payment-1" >/dev/null

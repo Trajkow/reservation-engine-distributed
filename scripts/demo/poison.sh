@@ -24,18 +24,17 @@ step "DLQ after: $AFTER message(s)"
 [ "$AFTER" -gt "$BEFORE" ] || fail "the poison message did not reach $DLQ"
 say "notification.events.retry depth: $(queue_depth notification.events.retry) (never retried)"
 
-step "what is in the DLQ"
-if [ -x "$(dirname "${BASH_SOURCE[0]}")/../dlq.sh" ]; then
-  say "scripts/dlq.sh list:"
-  "$(dirname "${BASH_SOURCE[0]}")/../dlq.sh" list 2>&1 | head -15 | sed 's/^/   /' || true
-fi
-curl -s -X POST "$RMQ_URL/api/queues/%2F/$DLQ/get" -H 'content-type: application/json' \
+step "what is in the DLQ (scripts/dlq.sh list notification)"
+"$(dirname "${BASH_SOURCE[0]}")/../dlq.sh" list notification 2>&1 | head -15 | sed 's/^/   /'
+SHOWN="$(curl -s -X POST "$RMQ_URL/api/queues/%2F/$DLQ/get" -H 'content-type: application/json' \
   --data '{"count":1,"ackmode":"ack_requeue_true","encoding":"auto"}' \
-  | jq -r '.[] | "   payload: \(.payload)\n   x-death: \((.properties.headers["x-death"] // [])[0] | {queue, reason, count})"'
+  | jq -r '.[] | "x-death: \((.properties.headers["x-death"] // [])[0] | {queue, reason, count})"')"
+say "$SHOWN"
 
 # Clean up our own message so the demo can be repeated (only when the DLQ was empty before).
 if [ "$BEFORE" = 0 ] && [ "${DEMO_KEEP_DLQ:-}" != 1 ]; then
-  curl -s -X DELETE "$RMQ_URL/api/queues/%2F/$DLQ/contents" >/dev/null
+  "$(dirname "${BASH_SOURCE[0]}")/../dlq.sh" purge notification 2>&1 | sed 's/^/   /'
+  [ "$(queue_depth "$DLQ")" = 0 ] || sleep 6
   say "purged $DLQ (set DEMO_KEEP_DLQ=1 to keep the message for the presentation)"
 fi
 pass "poison message dead-lettered after 1 delivery, no retries"
