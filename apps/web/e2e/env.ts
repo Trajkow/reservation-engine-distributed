@@ -1,31 +1,15 @@
-// Shared constants for the browser tests. Everything runs on its own ports and its own database; the dev servers
-// (3000/3001) and the dev database (reservation_db) are never used.
-export const DB_NAME = "reservation_browser";
-export const BACKEND_PORT = 3100;
-export const FRONTEND_PORT = 3101;
-export const BACKEND_URL = `http://localhost:${BACKEND_PORT}`;
-export const FRONTEND_URL = `http://localhost:${FRONTEND_PORT}`;
+// Shared constants for the browser tests. They run against the Compose stack (`pnpm stack:e2e`): the web app on
+// :3001 talks to the gateway and the five services. Accounts are created through the API with unique emails and
+// slugs, so the data of earlier runs does not matter. The only direct database access is the superuser connection
+// below, used for time shifts and for running the sweeper functions (see helpers/db.ts).
+export const DB_NAME = "reservation_db";
+export const FRONTEND_URL = process.env.E2E_BASE_URL ?? "http://localhost:3001";
 
-/** Superuser connection to the Postgres server, without a database: `E2E_PG_URL`, default is the docker compose one. */
-const SERVER = new URL(process.env.E2E_PG_URL ?? "postgresql://postgres:postgres@localhost:5432");
+/** Superuser connection to the Compose Postgres (host port 5433), on the reservation service's database. */
+export const MIGRATE_DATABASE_URL = process.env.E2E_PG_URL ?? `postgresql://postgres:postgres@127.0.0.1:5433/${DB_NAME}`;
 
-function urlFor(user: string, password: string, db: string): string {
-  const u = new URL(SERVER.toString());
-  u.username = user;
-  u.password = password;
-  u.pathname = `/${db}`;
-  return u.toString();
-}
-
-/** Used to drop and create the database. */
-export const ADMIN_DATABASE_URL = urlFor(decodeURIComponent(SERVER.username), decodeURIComponent(SERVER.password), "postgres");
-/** Superuser on the browser database: migrations and test-only data manipulation (time shifts, sweeper functions). */
-export const MIGRATE_DATABASE_URL = urlFor(decodeURIComponent(SERVER.username), decodeURIComponent(SERVER.password), DB_NAME);
-/** What the backend runs as (non-superuser, subject to RLS). */
-export const APP_DATABASE_URL = urlFor("reservation_app", "reservation_app", DB_NAME);
-
-/** Refuses to touch any database other than the dedicated one. */
+/** Refuses to touch any database other than the reservation service's one. */
 export function assertBrowserDatabase(url: string): void {
   const name = new URL(url).pathname.replace(/^\//, "");
-  if (name !== DB_NAME) throw new Error(`Refusing to use database "${name}": browser tests only run against "${DB_NAME}".`);
+  if (name !== DB_NAME) throw new Error(`Refusing to use database "${name}": browser tests only touch "${DB_NAME}".`);
 }

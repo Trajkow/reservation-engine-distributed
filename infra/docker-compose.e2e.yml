@@ -1,0 +1,9 @@
+# Overlay for the browser tests: `pnpm stack:e2e`. Same stack, but the sweeper is off (the specs run the sweeper
+# functions themselves, on demand) and rate limits are off (hundreds of sign-ups from one IP).
+services:
+  reservation:
+    environment: {SWEEPER_ENABLED: 'false'}
+  gateway:
+    environment: {RATE_LIMIT_ENABLED: 'false'}
+  auth:
+    environment: {AUTH_RATE_LIMIT_ENABLED: 'false'}
