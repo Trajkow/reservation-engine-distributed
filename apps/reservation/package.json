@@ -1,0 +1,44 @@
+{
+  "name": "@rd/reservation",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nest start --watch --exec \"node --env-file=.env\"",
+    "build": "pnpm db:generate && nest build",
+    "start": "node dist/main.js",
+    "lint": "oxlint src test",
+    "test": "pnpm db:generate && vitest run --passWithNoTests",
+    "test:e2e": "pnpm db:generate && vitest run --config vitest.config.e2e.ts --passWithNoTests",
+    "test:db": "sh scripts/run-sql-tests.sh",
+    "db:generate": "prisma generate --config prisma.config.ts",
+    "db:migrate": "prisma migrate dev --config prisma.config.ts",
+    "db:deploy": "prisma migrate deploy --config prisma.config.ts"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.4.0",
+    "@nestjs/core": "^12.4.0",
+    "@nestjs/microservices": "^12.4.0",
+    "@nestjs/platform-express": "^12.4.0",
+    "@nestjs/schedule": "^12.0.2",
+    "@prisma/adapter-pg": "^7.10.1",
+    "@prisma/client": "^7.10.1",
+    "@rd/contracts": "workspace:*",
+    "@rd/proto": "workspace:*",
+    "@rd/service-kit": "workspace:*",
+    "luxon": "^3.7.2",
+    "pg": "^8.23.1",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/testing": "^12.0.1",
+    "@types/luxon": "^3.7.6",
+    "@types/node": "^24",
+    "@types/pg": "^8.23.1",
+    "prisma": "^7.10.1",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.2"
+  }
+}

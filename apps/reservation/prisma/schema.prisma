@@ -1,0 +1,156 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["reservation"]
+}
+
+enum ReservationStatus {
+  PENDING
+  CONFIRMED
+  CANCELLED
+  COMPLETED
+  NO_SHOW
+  EXPIRED
+
+  @@schema("reservation")
+}
+
+enum Currency {
+  EUR
+  MKD
+
+  @@schema("reservation")
+}
+
+enum PaymentMode {
+  FREE
+  PAY_ON_SITE
+  PAY_UPFRONT
+
+  @@schema("reservation")
+}
+
+enum IdempotencyOperation {
+  CREATE_RESERVATION
+  CANCEL_RESERVATION
+
+  @@schema("reservation")
+}
+
+// Tenant table (RLS on provider_id). Written with raw SQL because booking_window is a tstzrange.
+// Snapshot columns hold catalog data copied at booking time.
+model Reservation {
+  id            String                   @id
+  providerId    String                   @map("provider_id")
+  consumerId    String                   @map("consumer_id")
+  bookingWindow Unsupported("tstzrange") @map("booking_window")
+  bufferMinutes Int                      @default(0) @map("buffer_minutes")
+  price         Decimal                  @db.Decimal(12, 2)
+  currency      Currency                 @default(EUR)
+  status        ReservationStatus        @default(PENDING)
+  expiresAt     DateTime?                @map("expires_at") @db.Timestamptz(6)
+  providerSlug  String                   @map("provider_slug")
+  providerName  String                   @map("provider_name")
+  paymentMode   PaymentMode              @default(FREE) @map("payment_mode")
+  feeId         String?                  @map("fee_id")
+  feeAmount     Decimal                  @default(0) @map("fee_amount") @db.Decimal(12, 2)
+  createdAt     DateTime                 @default(now()) @map("created_at")
+  updatedAt     DateTime                 @default(now()) @updatedAt @map("updated_at")
+
+  services        ReservationService[]
+  rating          Rating?
+  idempotencyKeys IdempotencyKey[]
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@index([consumerId])
+  @@map("reservation")
+  @@schema("reservation")
+}
+
+model ReservationService {
+  id            String   @id
+  providerId    String   @map("provider_id")
+  reservationId String   @map("reservation_id")
+  serviceId     String   @map("service_id")
+  title         String
+  duration      Int
+  bufferMinutes Int      @default(0) @map("buffer_minutes")
+  price         Decimal  @db.Decimal(12, 2)
+  currency      Currency @default(EUR)
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  reservation Reservation @relation(fields: [providerId, reservationId], references: [providerId, id], onDelete: Cascade)
+
+  @@unique([reservationId, serviceId])
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("reservation_service")
+  @@schema("reservation")
+}
+
+model Rating {
+  id            String   @id
+  providerId    String   @map("provider_id")
+  reservationId String   @unique @map("reservation_id")
+  score         Int
+  comment       String?
+  createdAt     DateTime @default(now()) @map("created_at")
+  updatedAt     DateTime @default(now()) @updatedAt @map("updated_at")
+
+  reservation Reservation @relation(fields: [providerId, reservationId], references: [providerId, id], onDelete: Cascade)
+
+  @@unique([providerId, id])
+  @@unique([providerId, reservationId])
+  @@index([providerId])
+  @@map("rating")
+  @@schema("reservation")
+}
+
+model IdempotencyKey {
+  id             String               @id
+  providerId     String               @map("provider_id")
+  actorUserId    String               @map("actor_user_id")
+  operation      IdempotencyOperation
+  key            String
+  requestHash    String               @map("request_hash")
+  reservationId  String?              @map("reservation_id")
+  responseStatus Int?                 @map("response_status")
+  responseBody   Json?                @map("response_body")
+  createdAt      DateTime             @default(now()) @map("created_at")
+
+  reservation Reservation? @relation(fields: [providerId, reservationId], references: [providerId, id], onDelete: Cascade)
+
+  @@unique([providerId, actorUserId, operation, key])
+  @@index([providerId])
+  @@map("idempotency_key")
+  @@schema("reservation")
+}
+
+// service-kit writes these two with raw SQL; declared so `prisma migrate dev` does not try to drop them.
+model Outbox {
+  id          String    @id @db.Uuid
+  routingKey  String    @map("routing_key")
+  payload     Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+
+  @@map("outbox")
+  @@schema("reservation")
+}
+
+model ProcessedMessage {
+  messageId   String   @id @map("message_id") @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@map("processed_message")
+  @@schema("reservation")
+}
