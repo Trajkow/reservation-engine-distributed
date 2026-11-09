@@ -11,3 +11,5 @@ coverage/
 test-results/
 playwright-report/
 .claude/
+!.env.example
+!.env.compose
