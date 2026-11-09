@@ -113,6 +113,14 @@ describe('session guard', () => {
     expect(count() - start).toBe(3);
   });
 
+  it('a session without a role (not onboarded yet) is not cached', async () => {
+    const count = () => t.fakes.auth.callsTo('validateSession').length;
+    const start = count();
+    await t.http.get('/api/accounts/me').set('Cookie', COOKIE.newUser);
+    await t.http.get('/api/accounts/me').set('Cookie', COOKIE.newUser);
+    expect(count() - start).toBe(2);
+  });
+
   it('sign-out through the proxy drops the cached session', async () => {
     const cookie = 'better-auth.session_token=provider';
     const count = () => t.fakes.auth.callsTo('validateSession').length;
