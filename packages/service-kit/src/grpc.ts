@@ -91,11 +91,14 @@ export type GrpcClient<C> = PromiseClient<C> & {close(): void};
 export function createGrpcClient<C>(
   name: Exclude<ProtoName, 'common'>,
   url: string,
-  options: {serviceName?: string} = {},
+  options: {serviceName?: string; /** Default `round_robin`; `pick_first` pins one address. */ loadBalancing?: 'round_robin' | 'pick_first'} = {},
 ): GrpcClient<C> {
   const serviceName = options.serviceName ?? GRPC_SERVICE[name as keyof typeof GRPC_SERVICE];
   const Ctor = loadService(name, serviceName);
-  const client = new Ctor(url, grpc.credentials.createInsecure());
+  const client = new Ctor(url, grpc.credentials.createInsecure(), {
+    // A DNS name that resolves to several replicas (Compose `deploy.replicas`) gets calls spread over all of them.
+    'grpc.service_config': JSON.stringify({loadBalancingConfig: [{[options.loadBalancing ?? 'round_robin']: {}}]}),
+  });
   const methods = new Map<string, string>();
   for (const [protoName, attrs] of Object.entries(Ctor.service)) {
     methods.set(attrs.originalName ?? protoName, protoName);

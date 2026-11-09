@@ -193,3 +193,30 @@ describe('startFakeGrpcServer', () => {
     client.close();
   });
 });
+
+describe('client side load balancing (replicas)', () => {
+  it('round_robin spreads calls over every address of the target', async () => {
+    const hits = [0, 0];
+    const servers = await Promise.all(
+      [0, 1].map((i) =>
+        startFakeGrpcServer('catalog', 'CatalogService', {
+          getFee: () => {
+            hits[i]++;
+            return {id: 'f', providerId: 'p1', amount: '1.00', currency: 'EUR'};
+          },
+        }),
+      ),
+    );
+    // grpc-js accepts several addresses in one target, like a DNS name that resolves to two containers
+    const client = createGrpcClient<catalog.CatalogServiceClient>('catalog', `ipv4:${servers.map((s) => s.url).join(',')}`);
+    await client.getFee({providerId: 'p1'}, {timeoutMs: 3000}); // warm-up: connects the subchannels
+    await new Promise((r) => setTimeout(r, 300));
+    hits.fill(0);
+    for (let i = 0; i < 20; i++) await client.getFee({providerId: 'p1'}, {timeoutMs: 3000});
+    client.close();
+    await Promise.all(servers.map((s) => s.stop()));
+    expect(hits[0] + hits[1]).toBe(20);
+    expect(hits[0]).toBeGreaterThan(3);
+    expect(hits[1]).toBeGreaterThan(3);
+  });
+});
