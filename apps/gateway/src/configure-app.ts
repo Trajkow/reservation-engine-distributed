@@ -55,7 +55,12 @@ function authProxy(app: INestApplication, config: Config) {
     }
     next();
   };
-  app.use('/api/auth', signOutHook, authBodyLimit, authRateLimitBody, proxy);
+  // Express strips the mount path from req.url; the auth service serves Better Auth under the same /api/auth prefix.
+  const restoreUrl = (req: Request, res: Response, next: NextFunction) => {
+    req.url = req.originalUrl;
+    proxy(req, res, next);
+  };
+  app.use('/api/auth', signOutHook, authBodyLimit, authRateLimitBody, restoreUrl);
 }
 
 /** Shared by main.ts and the e2e harness. The app must be created with `bodyParser: false` (the proxy needs raw streams). */

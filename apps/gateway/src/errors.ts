@@ -43,6 +43,9 @@ export function mapError(exception: unknown): Mapped {
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
     const res = exception.getResponse();
+    if (status === 413) {
+      return {status, body: {error: 'PAYLOAD_TOO_LARGE', message: 'The request body is too large'}};
+    }
     if (status === 429) {
       return {status, body: {error: 'RATE_LIMITED', message: 'Too many attempts, try again in a minute'}};
     }

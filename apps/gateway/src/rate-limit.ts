@@ -75,22 +75,30 @@ export function authRateLimitBody(_req: Request, res: Response, next: NextFuncti
   const writeHead = res.writeHead;
   const write = res.write;
   const end = res.end;
-  let rewrite = false;
-  res.writeHead = function (this: Response, status: number, ...rest: any[]) {
-    const retryAfter = res.getHeader('x-retry-after');
-    if (status === 429 && retryAfter !== undefined) {
-      rewrite = true;
-      res.setHeader('Retry-After', retryAfter);
-      res.setHeader('Content-Type', 'application/json; charset=utf-8');
-      res.removeHeader('Content-Length');
+  let decided: boolean | undefined;
+  // The status and headers may be set with `statusCode`/`setHeader` (the proxy does) before any writeHead call, so decide lazily.
+  const rewrites = () => {
+    if (decided === undefined) {
+      const retryAfter = res.getHeader('x-retry-after');
+      decided = res.statusCode === 429 && retryAfter !== undefined;
+      if (decided) {
+        res.setHeader('Retry-After', retryAfter!);
+        res.setHeader('Content-Type', 'application/json; charset=utf-8');
+        res.removeHeader('Content-Length');
+      }
     }
-    return (writeHead as any).call(this, status, ...rest);
+    return decided;
+  };
+  res.writeHead = function (this: Response, ...args: any[]) {
+    if (typeof args[0] === 'number') res.statusCode = args[0];
+    rewrites();
+    return (writeHead as any).apply(this, args);
   } as typeof res.writeHead;
   res.write = function (this: Response, ...args: any[]) {
-    return rewrite ? true : (write as any).apply(this, args);
+    return rewrites() ? true : (write as any).apply(this, args);
   } as typeof res.write;
   res.end = function (this: Response, ...args: any[]) {
-    if (!rewrite) return (end as any).apply(this, args);
+    if (!rewrites()) return (end as any).apply(this, args);
     return (end as any).call(this, JSON.stringify({error: 'RATE_LIMITED', message: RATE_LIMITED_MESSAGE}));
   } as typeof res.end;
   next();
