@@ -28,7 +28,7 @@ test.describe("paid booking", () => {
     await expect(page.getByRole("button", { name: "Pay", exact: true })).toBeVisible();
     await page.getByRole("button", { name: "Pay", exact: true }).click();
     await page.waitForURL(/\/me\/reservations/);
-    await expect(page.getByText("Payment received")).toBeVisible();
+    await expect(page.getByText("Payment received. Confirming your reservation…")).toBeVisible();
     await expect(page.getByRole("article").getByText("Confirmed", { exact: true })).toBeVisible();
 
     // provider side: confirmed by the payment
