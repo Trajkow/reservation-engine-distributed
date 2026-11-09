@@ -15,6 +15,7 @@ import { detectTimeZone, formatInstant } from "@/lib/time";
 import { useNow } from "@/lib/use-now";
 import { useMyReservations } from "../hooks";
 import { PayNow } from "./pay-now";
+import { RefundNote } from "./refund-note";
 import { PaymentReturnToast } from "./payment-return-toast";
 import { CancelDialog, RateDialog, RescheduleDialog } from "./reservation-dialogs";
 
@@ -66,6 +67,7 @@ export function MyReservations() {
           </p>
         ) : null}
         {r.status === "PENDING" && r.paymentMode === "PAY_UPFRONT" ? <PayNow reservation={r} /> : null}
+        {r.status === "CANCELLED" && r.paymentMode === "PAY_UPFRONT" ? <RefundNote reservation={r} /> : null}
         {upcomingTab ? (
           <div className="flex flex-wrap gap-2">
             <Button variant="glass" onClick={() => setDialog({ kind: "reschedule", reservation: r })}>
