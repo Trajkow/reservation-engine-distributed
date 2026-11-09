@@ -1,6 +1,5 @@
 import {randomUUID} from 'node:crypto';
 import {
-  Catch,
   Controller,
   Get,
   HttpCode,
@@ -11,11 +10,10 @@ import {
   Req,
   Res,
   UseFilters,
-  type ArgumentsHost,
-  type ExceptionFilter,
   type RawBodyRequest,
 } from '@nestjs/common';
 import {AppError, TenantTx} from '@rd/service-kit';
+import {HttpAppErrorFilter} from '@rd/service-kit/nest';
 import type {Request, Response} from 'express';
 import {webhookUrlOf, type Config} from '../config.js';
 import type {Payment} from '../generated/prisma/client.js';
@@ -24,14 +22,6 @@ import {PrismaService, type Tx} from '../prisma.js';
 import {CONFIG} from '../tokens.js';
 import {SIGNATURE_HEADER, signBody} from './signature.js';
 import {WebhookService} from './webhook.service.js';
-
-/** HTTP face of `AppError` (gRPC has its own filter): `{error, message}` with the error's status. */
-@Catch(AppError)
-export class HttpAppErrorFilter implements ExceptionFilter {
-  catch(exception: AppError, host: ArgumentsHost) {
-    host.switchToHttp().getResponse<Response>().status(exception.httpStatus).json(exception.toBody());
-  }
-}
 
 const REF = /^[A-Za-z0-9_-]{1,100}$/;
 
@@ -114,7 +104,7 @@ export class MockPayController {
     }
     const web = this.config.WEB_PUBLIC_URL.replace(/\/$/, '');
     const query = outcome === 'succeeded' ? `paid=${found.reservationId}` : `declined=${found.reservationId}`;
-    res.redirect(303, `${web}/reservations?${encodeURI(query)}`);
+    res.redirect(303, `${web}/me/reservations?${encodeURI(query)}`);
   }
 
   /** ref -> provider (SECURITY DEFINER lookup) -> the payment under RLS. */

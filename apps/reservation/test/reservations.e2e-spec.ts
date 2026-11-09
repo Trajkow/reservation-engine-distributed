@@ -3,6 +3,7 @@ import {fromTimestamp, toTimestamp} from '@rd/proto';
 import {afterAll, beforeAll, describe, expect, it} from 'vitest';
 import {consumer, failure, startHarness, type Harness} from './harness.js';
 import {activeCount, book, cancel, dbRow, outboxFor, seedReservation, setupProvider} from './helpers.js';
+import {NO_FEE_ID} from '../src/reservations.service.js';
 
 let h: Harness;
 beforeAll(async () => {
@@ -88,6 +89,15 @@ describe('create reservation', () => {
       startAt: s.at('09:00').toISOString(),
       expiresAt: fromTimestamp(r.expiresAt!).toISOString(),
     });
+  });
+
+  it('PAY_UPFRONT with no fee row in catalog: fee is 0 and the hold is still created', async () => {
+    const s = setupProvider(h, {paymentMode: 'PAY_UPFRONT', noFee: true});
+    const r = (await book(h, s, consumer(), s.at('09:00'))).reservation!;
+    expect(r).toMatchObject({status: 'PENDING', paymentMode: 'PAY_UPFRONT', feeAmount: '0.00'});
+    const events = await outboxFor(h, r.id);
+    expect(events.map((e) => e.type)).toEqual(['reservation.held']);
+    expect(events[0].event.payload).toMatchObject({feeId: NO_FEE_ID, feeAmount: '0.00'});
   });
 
   it('a booking with any PAY_UPFRONT service is PAY_UPFRONT; with PAY_ON_SITE and FREE it is PAY_ON_SITE', async () => {

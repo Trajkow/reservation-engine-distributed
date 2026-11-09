@@ -385,7 +385,7 @@ describe('payment service (real Postgres, real broker vhost /test-payment)', () 
 
     const paid = await fetch(`${httpUrl}/mockpay/checkout/${h.row.checkout_ref}/pay`, {method: 'POST', redirect: 'manual'});
     expect(paid.status).toBe(303);
-    expect(paid.headers.get('location')).toBe(`${TEST_ENV.WEB_PUBLIC_URL}/reservations?paid=${h.reservationId}`);
+    expect(paid.headers.get('location')).toBe(`${TEST_ENV.WEB_PUBLIC_URL}/me/reservations?paid=${h.reservationId}`);
     expect((await paymentOf(h.reservationId)).status).toBe('SUCCEEDED');
     expect(await ledgerOf(h.reservationId)).toContain('SUCCEEDED');
     await waitFor(async () => (await events('payment.succeeded', h.reservationId)).length === 1, 'payment.succeeded');

@@ -10,6 +10,7 @@ import {
 } from '@rd/service-kit';
 import {loadConfig, type Config} from './config.js';
 import {PrismaService} from './prisma.js';
+import type {Tx} from './types.js';
 import {ReservationRepository} from './infrastructure/reservation.repository.js';
 import {PaymentSaga} from './saga.js';
 
@@ -43,7 +44,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       amqp: this.amqp,
       service: this.config.SERVICE_NAME,
       schema: SCHEMA,
-      prisma: this.prisma as any,
+      prisma: this.prisma,
       handlers: this.saga.handlers(),
     });
   }
@@ -60,7 +61,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
   providers: [
     {provide: CONFIG, useFactory: loadConfig},
     {provide: AMQP, inject: [CONFIG], useFactory: (config: Config) => connectAmqp(config.RABBITMQ_URL, {name: config.SERVICE_NAME})},
-    {provide: TenantTx, inject: [PrismaService], useFactory: (prisma: PrismaService) => new TenantTx(prisma as any)},
+    {provide: TenantTx, inject: [PrismaService], useFactory: (prisma: PrismaService) => new TenantTx<Tx>(prisma)},
     {provide: Outbox, useValue: new Outbox(SCHEMA)},
     ReservationRepository,
     PaymentSaga,

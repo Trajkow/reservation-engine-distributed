@@ -25,7 +25,7 @@ import type {NextFunction, Request, Response} from 'express';
 import {Observable, defer, distinctUntilChanged, interval, map, startWith, switchMap, throwError} from 'rxjs';
 import {HEADER, newContext, runWithContext, updateContext} from '../context.js';
 import type {RawTx, TxRunner} from '../db.js';
-import {isUnexpectedError, toGrpcError} from '../errors.js';
+import {AppError, isUnexpectedError, toGrpcError} from '../errors.js';
 import {contextFromMetadata} from '../grpc.js';
 
 // ---- gRPC request context + error mapping
@@ -51,6 +51,14 @@ export class GrpcExceptionFilter {
       filterLogger.error(exception instanceof Error ? (exception.stack ?? exception.message) : String(exception));
     }
     return throwError(() => toGrpcError(exception));
+  }
+}
+
+/** HTTP face of `AppError` for services with an HTTP controller (webhooks, mock checkout): `{error, message}` + status. */
+@Catch(AppError)
+export class HttpAppErrorFilter {
+  catch(exception: AppError, host: ArgumentsHost): void {
+    host.switchToHttp().getResponse<Response>().status(exception.httpStatus).json(exception.toBody());
   }
 }
 

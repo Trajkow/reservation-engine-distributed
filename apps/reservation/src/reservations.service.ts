@@ -49,20 +49,19 @@ export function reservationPaymentMode(modes: PaymentModeName[]): PaymentModeNam
   return 'FREE';
 }
 
+/** `reservation.held` always names a fee; a provider without a fee row owes 0 and gets this placeholder id. */
+export const NO_FEE_ID = '00000000-0000-0000-0000-000000000000';
+
 @Injectable()
 export class ReservationsService {
-  private readonly tenant: TenantTx<Tx>;
-
   constructor(
     private readonly catalog: CatalogGateway,
-    tenantTx: TenantTx,
+    private readonly tenant: TenantTx<Tx>,
     private readonly idempotency: IdempotencyRepository,
     private readonly reservations: ReservationRepository,
     private readonly outbox: Outbox,
     private readonly prisma: PrismaService,
-  ) {
-    this.tenant = tenantTx as unknown as TenantTx<Tx>;
-  }
+  ) {}
 
   // ---- slots (public)
 
@@ -167,7 +166,6 @@ export class ReservationsService {
 
     const paymentMode = reservationPaymentMode(ctx.services.map((s) => s.paymentMode));
     const upfront = paymentMode === 'PAY_UPFRONT';
-    if (upfront && !ctx.fee) throw new AppError('INTERNAL', 'Provider has no platform fee configured');
 
     // PAY_UPFRONT: always a PENDING hold until payment.succeeded, whatever auto_confirm says.
     const status = upfront ? 'PENDING' : ctx.provider.autoConfirm ? 'CONFIRMED' : 'PENDING';
@@ -192,7 +190,7 @@ export class ReservationsService {
     await this.reservations.addServices(tx, providerId, id, ctx.services);
 
     const view = await this.reservations.findView(tx, id);
-    if (upfront) await this.outbox.add(tx, heldEvent({...view, feeId: view.feeId!}));
+    if (upfront) await this.outbox.add(tx, heldEvent({...view, feeId: view.feeId ?? NO_FEE_ID}));
     else if (status === 'CONFIRMED') await this.outbox.add(tx, confirmedEvent(view));
     return toReservationDto(view);
   }

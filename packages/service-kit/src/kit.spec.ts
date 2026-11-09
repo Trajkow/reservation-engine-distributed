@@ -67,6 +67,7 @@ describe('errors', () => {
     expect(new AppError('NOT_FOUND', 'x').httpStatus).toBe(404);
     expect(new AppError('UPSTREAM_UNAVAILABLE').httpStatus).toBe(503);
     expect(new AppError('PAYMENT_REQUIRED').httpStatus).toBe(409);
+    expect(new AppError('WEBHOOK_MISMATCH').httpStatus).toBe(422);
     expect(new AppError('INVALID_STATE', 'trigger', 422).httpStatus).toBe(422);
     expect(new AppError('WHATEVER').httpStatus).toBe(500);
   });

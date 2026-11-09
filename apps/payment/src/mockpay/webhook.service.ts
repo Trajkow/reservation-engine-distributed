@@ -82,7 +82,7 @@ export class WebhookService {
             `(${body.amount} ${body.currency} vs ${money(found.amount)} ${found.currency})`,
         );
         // Throwing rolls the dedupe row back too: nothing was applied.
-        throw new AppError('WEBHOOK_MISMATCH', 'Amount or currency does not match the payment', 422);
+        throw new AppError('WEBHOOK_MISMATCH', 'Amount or currency does not match the payment');
       }
 
       const result =
