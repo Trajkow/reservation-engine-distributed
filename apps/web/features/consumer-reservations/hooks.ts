@@ -22,7 +22,7 @@ export function useReservationPayment(id: string, enabled: boolean) {
     queryKey: ["reservation-payment", id],
     queryFn: () => getReservationPayment(id),
     enabled,
-    refetchInterval: (query) => (query.state.data === null || query.state.data?.status === "PENDING" ? 2000 : false),
+    refetchInterval: (query) => (query.state.data === null || query.state.data?.status === "PENDING" || query.state.data?.status === "SUCCEEDED" ? 2000 : false),
   });
 }
 

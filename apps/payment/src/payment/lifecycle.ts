@@ -37,9 +37,9 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       handlers: {
         'reservation.held': (event, tx) => this.payments.onHeld(event, tx),
         'reservation.expired': (event, tx) =>
-          this.payments.onClosed(event.payload.reservationId, event.payload.providerId, 'EXPIRED', tx),
+          this.payments.onClosed(event.payload.reservationId, event.payload.providerId, 'EXPIRED', tx, ctxOf(event)),
         'reservation.cancelled': (event, tx) =>
-          this.payments.onClosed(event.payload.reservationId, event.payload.providerId, 'CANCELLED', tx),
+          this.payments.onClosed(event.payload.reservationId, event.payload.providerId, 'CANCELLED', tx, ctxOf(event)),
         'payment.refund_requested': (event, tx) => this.payments.onRefundRequested(event, tx),
       },
     });
@@ -51,3 +51,5 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
     await this.amqp.close();
   }
 }
+
+const ctxOf = (event: {correlationId: string; tenantId: string}) => ({correlationId: event.correlationId, tenantId: event.tenantId});

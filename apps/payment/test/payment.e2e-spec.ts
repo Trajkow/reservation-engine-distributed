@@ -321,14 +321,29 @@ describe('payment service (real Postgres, real broker vhost /test-payment)', () 
     expect((await waitFor(() => paymentOf(r.reservationId), 'payment')).status).toBe('CANCELLED');
   });
 
-  it('cancel of a paid booking is not refunded here (D7a)', async () => {
+  it('cancel of a paid booking (consumer or provider) refunds it in full: REFUNDED + ledger + payment.refunded {CANCELLED}', async () => {
+    for (const cancelledBy of ['CONSUMER', 'PROVIDER'] as const) {
+      const h = await hold();
+      await webhook(h.row.checkout_ref, 'succeeded');
+      await publish('reservation.cancelled', {reservationId: h.reservationId, providerId: h.providerId, consumerId: h.consumerId, cancelledBy, paymentMode: 'PAY_UPFRONT'}, h.providerId);
+      await waitFor(async () => ((await paymentOf(h.reservationId)).status === 'REFUNDED' ? true : undefined), 'refunded');
+      expect([...(await ledgerOf(h.reservationId))].sort()).toEqual(['PENDING', 'REFUNDED', 'SUCCEEDED']);
+      const out = await q(`SELECT payload FROM payment.outbox WHERE routing_key = 'payment.refunded' AND payload->'payload'->>'reservationId' = $1`, h.reservationId);
+      expect(out).toHaveLength(1);
+      expect(out[0].payload.payload.reason).toBe('CANCELLED');
+    }
+  });
+
+  it('cancel of a paid booking delivered twice refunds once', async () => {
     const h = await hold();
     await webhook(h.row.checkout_ref, 'succeeded');
-    await publish('reservation.cancelled', {reservationId: h.reservationId, providerId: h.providerId, consumerId: h.consumerId, cancelledBy: 'CONSUMER', paymentMode: 'PAY_UPFRONT'}, h.providerId);
+    const cancelled = {reservationId: h.reservationId, providerId: h.providerId, consumerId: h.consumerId, cancelledBy: 'CONSUMER', paymentMode: 'PAY_UPFRONT'} as const;
+    await publish('reservation.cancelled', cancelled, h.providerId);
+    await publish('reservation.cancelled', cancelled, h.providerId);
+    await waitFor(async () => ((await paymentOf(h.reservationId)).status === 'REFUNDED' ? true : undefined), 'refunded');
     await new Promise((r) => setTimeout(r, 600));
-    expect((await paymentOf(h.reservationId)).status).toBe('SUCCEEDED');
+    expect(await ledgerOf(h.reservationId)).toHaveLength(3);
   });
-  it.todo('TODO(D7a): reservation.cancelled for a SUCCEEDED payment refunds it (payment.refunded {reason: CANCELLED})');
 
   // ---- gRPC access rules
 
