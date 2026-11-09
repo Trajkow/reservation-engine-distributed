@@ -1,6 +1,6 @@
 import {Module} from '@nestjs/common';
 import {ScheduleModule} from '@nestjs/schedule';
-import {brokerCheck, dbCheck, HealthModule} from '@rd/service-kit/nest';
+import {brokerCheck, dbCheck, HealthModule, outboxDetail} from '@rd/service-kit/nest';
 import type {Amqp} from '@rd/service-kit';
 import {CatalogGateway} from './catalog.js';
 import {IdempotencyRepository} from './infrastructure/idempotency.repository.js';
@@ -21,6 +21,7 @@ import {ReservationSweeper} from './sweeper.js';
       useFactory: (prisma: PrismaService, amqp: Amqp) => ({
         service: process.env.SERVICE_NAME ?? 'reservation',
         checks: [dbCheck(prisma), brokerCheck(amqp)],
+        details: [outboxDetail(prisma, 'reservation')],
       }),
     }),
   ],

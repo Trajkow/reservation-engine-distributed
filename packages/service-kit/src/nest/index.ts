@@ -24,9 +24,10 @@ import {health} from '@rd/proto';
 import type {NextFunction, Request, Response} from 'express';
 import {Observable, defer, distinctUntilChanged, interval, map, startWith, switchMap, throwError} from 'rxjs';
 import {HEADER, newContext, runWithContext, updateContext} from '../context.js';
-import type {RawTx, TxRunner} from '../db.js';
+import type {KitLogger, RawTx, TxRunner} from '../db.js';
 import {AppError, isUnexpectedError, toGrpcError} from '../errors.js';
 import {contextFromMetadata} from '../grpc.js';
+import {OUTBOX_LAG_WARN_SECONDS, outboxLag} from '../outbox.js';
 
 // ---- gRPC request context + error mapping
 
@@ -96,12 +97,37 @@ export function httpContextMiddleware(req: Request, res: Response, next: NextFun
 
 export {updateContext};
 
+// ---- logger for the outbox relay and the consumer
+
+/** `KitLogger` on top of Nest's `Logger`, so relay/consumer lines (retries, dead letters, lag, stats) reach the app log. */
+export function nestKitLogger(context: string): KitLogger {
+  const logger = new Logger(context);
+  const line = (obj: unknown, msg?: string) => `${msg ?? ''} ${typeof obj === 'string' ? obj : JSON.stringify(obj)}`.trim();
+  return {
+    debug: (obj, msg) => logger.debug(line(obj, msg)),
+    info: (obj, msg) => logger.log(line(obj, msg)),
+    warn: (obj, msg) => logger.warn(line(obj, msg)),
+    error: (obj, msg) => logger.error(line(obj, msg)),
+  };
+}
+
 // ---- health
 
 export type HealthCheckFn = {name: string; check: () => Promise<unknown> | unknown};
 
 export const HEALTH_OPTIONS = Symbol('HEALTH_OPTIONS');
-export type HealthOptions = {service: string; checks: HealthCheckFn[]};
+export type HealthDetail = {name: string; get: () => Promise<unknown> | unknown};
+/** `details` are reported in the JSON body of `GET /health` but never affect the status code. */
+export type HealthOptions = {service: string; checks: HealthCheckFn[]; details?: HealthDetail[]};
+
+/** Outbox lag for `HealthOptions.details`: `{pending, oldestAgeSeconds}`; `status` flips to `lagging` above 30 s. */
+export const outboxDetail = (db: Pick<RawTx, '$queryRawUnsafe'> | any, schema: string): HealthDetail => ({
+  name: 'outbox',
+  get: async () => {
+    const lag = await outboxLag(db, schema);
+    return {...lag, status: lag.oldestAgeSeconds > OUTBOX_LAG_WARN_SECONDS ? 'lagging' : 'ok'};
+  },
+});
 
 /** `SELECT 1` through the service's Prisma client. */
 export const dbCheck = (db: Pick<RawTx, '$queryRawUnsafe'> | TxRunner | any): HealthCheckFn => ({
@@ -146,7 +172,20 @@ export class HttpHealthController {
   async health(@Res({passthrough: true}) res: Response) {
     const {ok, checks} = await runChecks(this.options);
     if (!ok) res.status(503);
-    return {status: ok ? 'ok' : 'error', service: this.options.service, checks};
+    const details: Record<string, unknown> = {};
+    await Promise.all(
+      (this.options.details ?? []).map(async ({name, get}) => {
+        try {
+          details[name] = await Promise.race([
+            Promise.resolve(get()),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1500).unref()),
+          ]);
+        } catch (err) {
+          details[name] = {error: (err as Error).message};
+        }
+      }),
+    );
+    return {status: ok ? 'ok' : 'error', service: this.options.service, checks, ...(this.options.details?.length ? {details} : {})};
   }
 }
 

@@ -101,6 +101,13 @@ describe('two reservation replicas', () => {
     }
   });
 
+  it('/health reports outbox lag and count', async () => {
+    const url = (await replicas[0].getUrl()).replace('[::1]', '127.0.0.1');
+    const body = (await (await fetch(`${url}/health`)).json()) as {status: string; details: {outbox: {pending: number; oldestAgeSeconds: number; status: string}}};
+    expect(body.status).toBe('ok');
+    expect(body.details.outbox).toMatchObject({pending: expect.any(Number), oldestAgeSeconds: expect.any(Number), status: expect.stringMatching(/^(ok|lagging)$/)});
+  });
+
   it('the lock is transaction scoped: it is free again after a pass (no leaked locks)', async () => {
     await sweepers()[0].scheduledSweep();
     const r = await h.admin.query('SELECT pg_try_advisory_lock($1) AS ok', [SWEEP_LOCK_KEY]);

@@ -36,6 +36,20 @@ export class Outbox {
   }
 }
 
+export type OutboxLag = {pending: number; oldestAgeSeconds: number};
+/** Lag above this logs a warning (checked every `LAG_CHECK_MS`). */
+export const OUTBOX_LAG_WARN_SECONDS = 30;
+const LAG_CHECK_MS = 10_000;
+
+/** Unpublished rows: how many and the age of the oldest (0 when none). Cheap: partial scan of `published_at IS NULL`. */
+export async function outboxLag(db: Pick<RawTx, '$queryRawUnsafe'>, schema: string): Promise<OutboxLag> {
+  const [r] = await db.$queryRawUnsafe<{pending: bigint | number; age: number | null}[]>(
+    `SELECT count(*) AS pending, extract(epoch FROM now() - min(created_at))::float8 AS age
+     FROM ${quoteIdent(schema)}.outbox WHERE published_at IS NULL`,
+  );
+  return {pending: Number(r?.pending ?? 0), oldestAgeSeconds: Math.round(Number(r?.age ?? 0) * 10) / 10};
+}
+
 type OutboxRow = {id: string; routing_key: string; payload: DomainEvent | string};
 
 export type OutboxRelayOptions<Tx extends RawTx> = {
@@ -62,6 +76,7 @@ export class OutboxRelay<Tx extends RawTx = RawTx> {
   private readonly logger: KitLogger;
   private timer?: NodeJS.Timeout;
   private cleanupTimer?: NodeJS.Timeout;
+  private lagTimer?: NodeJS.Timeout;
   private stopped = true;
   private inFlight: Promise<unknown> = Promise.resolve();
 
@@ -85,6 +100,20 @@ export class OutboxRelay<Tx extends RawTx = RawTx> {
     void this.cleanup();
     this.cleanupTimer = setInterval(() => void this.cleanup(), DAY_MS);
     this.cleanupTimer.unref();
+    this.lagTimer = setInterval(() => void this.checkLag(), LAG_CHECK_MS);
+    this.lagTimer.unref();
+  }
+
+  /** Warn when the oldest unpublished row is older than 30 s (broker down or relay stuck). */
+  async checkLag(): Promise<OutboxLag | undefined> {
+    try {
+      const lag = await outboxLag(this.opts.prisma as unknown as Pick<RawTx, '$queryRawUnsafe'>, this.opts.schema);
+      if (lag.oldestAgeSeconds > OUTBOX_LAG_WARN_SECONDS) this.logger.warn({...lag, schema: this.opts.schema}, 'outbox lag above 30 s');
+      return lag;
+    } catch (err) {
+      this.logger.warn({err: String(err)}, 'outbox lag check failed');
+      return undefined;
+    }
   }
 
   /** Stop polling and wait for the batch in flight. */
@@ -92,6 +121,7 @@ export class OutboxRelay<Tx extends RawTx = RawTx> {
     this.stopped = true;
     if (this.timer) clearTimeout(this.timer);
     if (this.cleanupTimer) clearInterval(this.cleanupTimer);
+    if (this.lagTimer) clearInterval(this.lagTimer);
     await this.inFlight.catch(() => undefined);
   }
 

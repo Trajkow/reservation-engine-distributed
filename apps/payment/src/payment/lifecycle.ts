@@ -1,4 +1,5 @@
 import {Inject, Injectable, type OnApplicationBootstrap, type OnApplicationShutdown} from '@nestjs/common';
+import {nestKitLogger} from '@rd/service-kit/nest';
 import {OutboxRelay, startConsumer, type Amqp, type RunningConsumer} from '@rd/service-kit';
 import type {Config} from '../config.js';
 import {SCHEMA} from '../messaging.js';
@@ -25,6 +26,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       schema: SCHEMA,
       publisher: this.amqp.publisher,
       pollMs: this.config.OUTBOX_POLL_MS,
+      logger: nestKitLogger('OutboxRelay'),
     });
     this.relay.start();
     // Queue `payment.events` is bound to reservation.held / expired / cancelled and payment.refund_requested only;
@@ -34,6 +36,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       service: this.config.SERVICE_NAME,
       schema: SCHEMA,
       prisma: this.prisma,
+      logger: nestKitLogger('Consumer'),
       handlers: {
         'reservation.held': (event, tx) => this.payments.onHeld(event, tx),
         'reservation.expired': (event, tx) =>

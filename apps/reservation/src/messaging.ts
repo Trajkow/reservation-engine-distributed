@@ -8,6 +8,7 @@ import {
   type Amqp,
   type RunningConsumer,
 } from '@rd/service-kit';
+import {nestKitLogger} from '@rd/service-kit/nest';
 import {loadConfig, type Config} from './config.js';
 import {PrismaService} from './prisma.js';
 import type {Tx} from './types.js';
@@ -37,6 +38,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       schema: SCHEMA,
       publisher: this.amqp.publisher,
       pollMs: this.config.OUTBOX_POLL_MS,
+      logger: nestKitLogger('OutboxRelay'),
     });
     this.relay.start();
     // Queue `reservation.events` is bound to payment.succeeded and payment.failed only (README: events).
@@ -45,6 +47,7 @@ export class MessagingLifecycle implements OnApplicationBootstrap, OnApplication
       service: this.config.SERVICE_NAME,
       schema: SCHEMA,
       prisma: this.prisma,
+      logger: nestKitLogger('Consumer'),
       handlers: this.saga.handlers(),
     });
   }
