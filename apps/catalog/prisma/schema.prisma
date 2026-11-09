@@ -1,0 +1,143 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+  schemas  = ["catalog"]
+}
+
+enum ServicePaymentMode {
+  FREE
+  PAY_UPFRONT
+  PAY_ON_SITE
+
+  @@schema("catalog")
+}
+
+enum Currency {
+  EUR
+  MKD
+
+  @@schema("catalog")
+}
+
+/// `id` = the auth user id. No FK to any user table (separate database). Not RLS-protected (same as the monolith).
+model Provider {
+  id          String   @id
+  displayName String   @map("display_name")
+  slug        String   @unique
+  bio         String?
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  timeZone                  String  @default("UTC") @map("time_zone")
+  cancellationCutoffMinutes Int     @default(0) @map("cancellation_cutoff_minutes")
+  minNoticeMinutes          Int     @default(0) @map("min_notice_minutes")
+  maxAdvanceDays            Int     @default(90) @map("max_advance_days")
+  pendingHoldMinutes        Int     @default(15) @map("pending_hold_minutes")
+  autoConfirm               Boolean @default(true) @map("auto_confirm")
+
+  services   Service[]
+  fees       Fee[]
+  schedules  ProviderSchedule[]
+  exceptions ProviderException[]
+
+  @@map("provider")
+  @@schema("catalog")
+}
+
+model Service {
+  id            String             @id @default(uuid())
+  providerId    String             @map("provider_id")
+  title         String
+  price         Decimal            @db.Decimal(12, 2)
+  currency      Currency           @default(EUR)
+  duration      Int
+  bufferMinutes Int                @default(0) @map("buffer_minutes")
+  paymentMode   ServicePaymentMode @default(FREE) @map("payment_mode")
+  archivedAt    DateTime?          @map("archived_at") @db.Timestamptz
+  createdAt     DateTime           @default(now()) @map("created_at")
+  updatedAt     DateTime           @default(now()) @updatedAt @map("updated_at")
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("service")
+  @@schema("catalog")
+}
+
+model Fee {
+  id          String   @id @default(uuid())
+  providerId  String   @map("provider_id")
+  amount      Decimal  @default(0) @db.Decimal(12, 2)
+  description String
+  createdAt   DateTime @default(now()) @map("created_at")
+  updatedAt   DateTime @default(now()) @updatedAt @map("updated_at")
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("fee")
+  @@schema("catalog")
+}
+
+model ProviderSchedule {
+  id         String   @id @default(uuid())
+  providerId String   @map("provider_id")
+  dayOfWeek  Int      @map("day_of_week")
+  startTime  DateTime @map("start_time") @db.Time()
+  endTime    DateTime @map("end_time") @db.Time()
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("provider_schedule")
+  @@schema("catalog")
+}
+
+model ProviderException {
+  id         String   @id @default(uuid())
+  providerId String   @map("provider_id")
+  startTime  DateTime @map("start_time") @db.Timestamptz
+  endTime    DateTime @map("end_time") @db.Timestamptz
+  reason     String?
+  createdAt  DateTime @default(now()) @map("created_at")
+  updatedAt  DateTime @default(now()) @updatedAt @map("updated_at")
+
+  provider Provider @relation(fields: [providerId], references: [id], onDelete: Cascade)
+
+  @@unique([providerId, id])
+  @@index([providerId])
+  @@map("provider_exception")
+  @@schema("catalog")
+}
+
+// service-kit writes these two with raw SQL; declare them so `prisma migrate dev` does not try to drop them.
+model Outbox {
+  id          String    @id @db.Uuid
+  routingKey  String    @map("routing_key")
+  payload     Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(6)
+  attempts    Int       @default(0)
+  lastError   String?   @map("last_error")
+
+  @@map("outbox")
+  @@schema("catalog")
+}
+
+model ProcessedMessage {
+  messageId   String   @id @map("message_id") @db.Uuid
+  type        String
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(6)
+
+  @@map("processed_message")
+  @@schema("catalog")
+}
