@@ -70,6 +70,15 @@ export class ReservationRepository {
     return row?.provider_id ?? null;
   }
 
+  /**
+   * Serialises booking writes of one provider for the rest of the transaction. Without it, concurrent inserts into the
+   * `no_overlapping_bookings` exclusion constraint wait on each other and Postgres resolves the cycles by aborting
+   * victims after `deadlock_timeout` (1 s). The constraint stays the final guard; this only avoids the pile-up.
+   */
+  async lockProviderBookings(tx: Tx, providerId: string): Promise<void> {
+    await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtextextended(${'bookings:' + providerId}, 0))`;
+  }
+
   async insert(
     tx: Tx,
     r: {

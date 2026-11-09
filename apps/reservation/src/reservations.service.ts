@@ -142,6 +142,7 @@ export class ReservationsService {
    */
   async createInTx(tx: Tx, ctx: BookingContext, consumerId: string, startAt: Date): Promise<ReservationDto> {
     const providerId = ctx.provider.id;
+    await this.reservations.lockProviderBookings(tx, providerId);
     const {durationMin, bufferMin} = bookingLength(ctx.services);
     const windowEnd = new Date(startAt.getTime() + (durationMin + bufferMin) * 60_000);
     const now = new Date();
@@ -274,6 +275,8 @@ export class ReservationsService {
       });
       if (claim.kind === 'replay') return {status: claim.status, body: claim.body as RescheduleBody};
 
+      // Take the provider's booking lock before any row lock (create takes it too), so the order is always the same.
+      await this.reservations.lockProviderBookings(tx, providerId);
       // Old cancelled first so the new window may overlap it; same rules as a plain cancel (terminal -> 409, cutoff).
       const cancelled = await this.cancelInTx(tx, actor, req.reservationId, ctx.provider.cancellationCutoffMinutes);
       const created = await this.createInTx(tx, ctx, actor.id, req.startAt);
