@@ -31,11 +31,13 @@ services:
       timeout: 10s
       retries: 10
 
-  # Application services: `docker compose --profile app up`. Dockerfiles arrive with their phases.
+  # Application services: `pnpm stack:up` (= `docker compose --profile app up -d --build`).
+  # Order: infra -> <svc>-migrate (one-shot, owner role) -> catalog -> auth, reservation, payment -> gateway -> web.
 
   # owned by phase D3a
   auth-migrate:
     profiles: ['app']
+    restart: 'no'
     build: {context: .., dockerfile: apps/auth/Dockerfile, target: migrate}
     environment: {MIGRATE_DATABASE_URL: 'postgresql://auth_owner:auth_owner@postgres:5432/auth_db'}
     depends_on: {postgres: {condition: service_healthy}}
@@ -49,10 +51,12 @@ services:
       auth-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
+      catalog: {condition: service_healthy}
 
   # owned by phase D3b
   catalog-migrate:
     profiles: ['app']
+    restart: 'no'
     build: {context: .., dockerfile: apps/catalog/Dockerfile, target: migrate}
     environment: {MIGRATE_DATABASE_URL: 'postgresql://catalog_owner:catalog_owner@postgres:5432/catalog_db'}
     depends_on:
@@ -71,6 +75,7 @@ services:
   # owned by phase D5
   reservation-migrate:
     profiles: ['app']
+    restart: 'no'
     build: {context: .., dockerfile: apps/reservation/Dockerfile, target: migrate}
     environment: {MIGRATE_DATABASE_URL: 'postgresql://reservation_owner:reservation_owner@postgres:5432/reservation_db'}
     depends_on: {postgres: {condition: service_healthy}}
@@ -84,10 +89,12 @@ services:
       reservation-migrate: {condition: service_completed_successfully}
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
+      catalog: {condition: service_healthy}
 
   # owned by phase D6a
   payment-migrate:
     profiles: ['app']
+    restart: 'no'
     build: {context: .., dockerfile: apps/payment/Dockerfile, target: migrate}
     environment: {MIGRATE_DATABASE_URL: 'postgresql://payment_owner:payment_owner@postgres:5432/payment_db'}
     depends_on: {postgres: {condition: service_healthy}}
@@ -110,10 +117,10 @@ services:
     env_file:
       - {path: ../apps/gateway/.env.compose, required: false}
     depends_on:
-      auth: {condition: service_started}
-      catalog: {condition: service_started}
-      reservation: {condition: service_started}
-      payment: {condition: service_started}
+      auth: {condition: service_healthy}
+      catalog: {condition: service_healthy}
+      reservation: {condition: service_healthy}
+      payment: {condition: service_healthy}
 
   # owned by phase D4 (BACKEND_URL = the gateway, baked into the Next rewrites at build time)
   web:
@@ -126,11 +133,12 @@ services:
     env_file:
       - {path: ../apps/web/.env.compose, required: false}
     depends_on:
-      gateway: {condition: service_started}
+      gateway: {condition: service_healthy}
 
   # owned by phase D7b
   notification:
-    profiles: ['app']
+    # no Dockerfile until D7b: own profile so `--profile app` does not try to build it (D7b moves it to 'app')
+    profiles: ['notification']
     build: {context: .., dockerfile: apps/notification/Dockerfile}
     ports: ['3050:3050']
     env_file:

@@ -13,6 +13,9 @@
     "test": "pnpm -r test",
     "infra:up": "docker compose -f infra/docker-compose.yml up -d --wait postgres rabbitmq",
     "infra:down": "docker compose -f infra/docker-compose.yml stop",
+    "stack:up": "docker compose -f infra/docker-compose.yml --profile app up -d --build",
+    "stack:down": "docker compose -f infra/docker-compose.yml --profile app stop",
+    "stack:logs": "docker compose -f infra/docker-compose.yml --profile app logs -f --tail=100",
     "infra:ps": "docker compose -f infra/docker-compose.yml ps"
   },
   "devDependencies": {
