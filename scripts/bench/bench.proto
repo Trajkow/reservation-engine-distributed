@@ -1,0 +1,34 @@
+syntax = "proto3";
+
+// Bench only (scripts/bench/serialization.ts). NOT part of the system: events travel as JSON.
+// Field-for-field mirror of the `reservation.held` envelope + payload from @rd/contracts, as Protobuf would encode it.
+package rd.bench.v1;
+
+import "google/protobuf/timestamp.proto";
+
+message ReservationHeldPayload {
+  string reservation_id = 1;
+  string provider_id = 2;
+  string consumer_id = 3;
+  string amount = 4;
+  string currency = 5;
+  string fee_id = 6;
+  string fee_amount = 7;
+  google.protobuf.Timestamp start_at = 8;
+  google.protobuf.Timestamp expires_at = 9;
+}
+
+message ReservationHeldEvent {
+  string id = 1;
+  string type = 2;
+  int32 version = 3;
+  google.protobuf.Timestamp occurred_at = 4;
+  string correlation_id = 5;
+  string tenant_id = 6;
+  ReservationHeldPayload payload = 7;
+}
+
+// A service only so proto-loader exposes the (de)serializers the same way grpc-js uses them.
+service Bench {
+  rpc Held(ReservationHeldEvent) returns (ReservationHeldEvent);
+}

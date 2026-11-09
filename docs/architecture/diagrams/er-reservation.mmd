@@ -13,7 +13,7 @@ erDiagram
     string status "PENDING, CONFIRMED, COMPLETED, CANCELLED, EXPIRED, NO_SHOW"
     timestamptz expires_at
     string payment_mode
-    string fee_id
+    string fee_id "NULL ако нема провизија"
     decimal fee_amount "default 0"
     string provider_slug
     string provider_name

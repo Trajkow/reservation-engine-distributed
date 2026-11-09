@@ -1,0 +1,15 @@
+erDiagram
+  NOTIFICATION {
+    uuid id PK
+    string type "routing key на настанот"
+    string reservation_id "text id, може NULL"
+    string provider_id "text id, може NULL"
+    string recipient_hint "consumer:id или provider:id"
+    string body
+    timestamptz created_at
+  }
+  PROCESSED_MESSAGE {
+    uuid message_id PK
+    string type
+    timestamptz processed_at
+  }

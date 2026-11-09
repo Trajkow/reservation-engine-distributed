@@ -5,7 +5,7 @@ flowchart TB
       gw["gateway :3000"]
       au["auth :3010 / 50051"]
       ca["catalog :3020 / 50052"]
-      re["reservation :3030 / 50053"]
+      re["reservation (2 реплики)<br/>:3030 / 50053"]
       pa["payment :3040 / 50054"]
       no["notification :3050"]
       pg[("postgres:16-alpine<br/>5433:5432<br/>volume pgdata")]
