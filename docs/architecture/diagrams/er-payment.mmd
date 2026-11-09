@@ -7,10 +7,10 @@ erDiagram
     string consumer_id
     decimal amount
     string currency
-    decimal fee_amount
+    decimal fee_amount "snapshot"
     string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
     timestamptz expires_at
-    string checkout_ref UK
+    string checkout_ref UK "= payment_service_ref"
   }
   LEDGER {
     uuid id PK
@@ -24,4 +24,10 @@ erDiagram
   }
   WEBHOOK_EVENT {
     string event_id PK "dedupe of provider webhooks"
+  }
+  RESERVATION_CLOSURE {
+    string reservation_id PK "text id, no FK"
+    string provider_id
+    string status "EXPIRED, CANCELLED"
+    timestamptz closed_at
   }

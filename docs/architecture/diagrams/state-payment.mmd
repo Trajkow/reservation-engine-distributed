@@ -1,5 +1,6 @@
 stateDiagram-v2
   [*] --> PENDING: reservation.held
+  [*] --> CANCELLED: reservation.held кога reservation_closure веќе постои
   PENDING --> SUCCEEDED: webhook succeeded
   PENDING --> FAILED: webhook failed
   PENDING --> CANCELLED: reservation.expired или reservation.cancelled

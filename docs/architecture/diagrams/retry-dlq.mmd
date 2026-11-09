@@ -7,6 +7,6 @@ flowchart LR
   dlx{{"reservation.events.dlx<br/>(key svc.dead)"}}
   dlq["svc.events.dlq"]
   ex --> q --> h
-  h -->|"грешка, обид помал од 3<br/>x-attempt + 1"| rex --> rq
+  h -->|"грешка, x-attempt помал од 3:<br/>копија со x-attempt + 1, ack на оригиналот"| rex --> rq
   rq -->|"истече TTL: default exchange, key svc.events"| q
-  h -->|"грешка по 3 обиди<br/>или невалиден envelope<br/>nack requeue=false"| dlx --> dlq
+  h -->|"4-та неуспешна достава (x-attempt = 3)<br/>или невалиден envelope:<br/>nack requeue=false"| dlx --> dlq

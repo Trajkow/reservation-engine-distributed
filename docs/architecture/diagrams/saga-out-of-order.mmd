@@ -1,0 +1,13 @@
+sequenceDiagram
+  autonumber
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  RS-)MQ: reservation.held
+  RS-)MQ: reservation.expired
+  Note over MQ,PY: обработката на held падна и е во retry (пауза 1 s),<br/>expired стигнува прв
+  MQ-)PY: reservation.expired
+  Note over PY: нема payment ред → INSERT reservation_closure (EXPIRED)
+  MQ-)PY: reservation.held (по retry)
+  Note over PY: closure постои → payment се создава како CANCELLED,<br/>без checkout
+  Note over PY: GetPaymentForReservation враќа CANCELLED плаќање

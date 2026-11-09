@@ -1,9 +1,12 @@
 sequenceDiagram
   autonumber
+  participant MP as MockPay
   participant PY as payment
   participant MQ as RabbitMQ
   participant RS as reservation
   Note over RS: резервација EXPIRED
+  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  Note over PY: payment PENDING → SUCCEEDED, ledger SUCCEEDED,<br/>outbox payment.succeeded
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: статусот е EXPIRED, нема промена,<br/>outbox payment.refund_requested (LATE_PAYMENT)

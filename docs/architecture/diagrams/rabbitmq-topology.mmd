@@ -10,7 +10,7 @@ flowchart LR
   pubR -->|"reservation.held, confirmed, expired, cancelled<br/>payment.refund_requested"| ex
   pubP -->|"payment.succeeded, failed, refunded"| ex
   pubA -->|"account.onboarded"| ex
-  ex -->|"payment.*"| qr
+  ex -->|"payment.succeeded<br/>payment.failed"| qr
   ex -->|"reservation.held, expired, cancelled<br/>payment.refund_requested"| qp
   ex -->|"#"| qn
   qr --> cr["reservation (потрошувач)"]

@@ -1,0 +1,12 @@
+sequenceDiagram
+  autonumber
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  participant MP as MockPay
+  RS-)MQ: reservation.expired
+  MQ-)PY: reservation.expired
+  Note over PY: payment PENDING → CANCELLED (checkout затворен)
+  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  PY-)MQ: payment.refunded

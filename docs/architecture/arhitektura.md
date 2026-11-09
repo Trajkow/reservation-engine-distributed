@@ -1,14 +1,46 @@
 # Дистрибуиран систем за онлајн резервации на термини: архитектура
 
-*Студент: [Име Презиме, индекс] · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: нацрт (D1a)*
+*Студент: [Име Презиме, индекс] · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: финална (D1b)*
 
-> **Статус на документот.** Ова е нацрт заснован на планот (`docs/plan.md`, `docs/plans/`). Делот со `.proto`
-> извадоци е илустративен и означен со `// нацрт`. Конечната верзија (D1b) ги усогласува извадоците, шемите и
-> топологијата со вистинскиот код и ги додава доказите за инсталација.
+> **Статус на документот.** Финална верзија за фаза 2. Контрактите се преземени од вистинските датотеки во
+> репозиториумот: `.proto` извадоците од `packages/proto` (целите датотеки се во [прилогот](prilog-proto.md)),
+> шемите и примерите на настаните од `@rd/contracts`, а топологијата на RabbitMQ од
+> `infra/rabbitmq/definitions.json`. Табелите по сервис следат од плановите на сервисите (сервисите се градат
+> паралелно со овој документ); проверка против конечните Prisma шеми е предвидена во D8. Доказот дека готовите
+> решенија се инсталирани е во 12.3.
 
 Дијаграмите се во **Mermaid** (се прикажуваат директно на GitHub); копии како посебни датотеки има во
 `docs/architecture/diagrams/*.mmd`. Технички идентификатори (имиња на сервиси, routing keys, табели, RPC) се
 пишуваат на англиски во `code` фонт.
+
+## Список на дијаграми
+
+| Дијаграм | Датотека | Дел |
+|---|---|---|
+| c4-context | `diagrams/c4-context.mmd` | 3.1 |
+| c4-container | `diagrams/c4-container.mmd` | 3.2 |
+| er-auth | `diagrams/er-auth.mmd` | 5.3 |
+| er-catalog | `diagrams/er-catalog.mmd` | 5.3 |
+| er-reservation | `diagrams/er-reservation.mmd` | 5.3 |
+| er-payment | `diagrams/er-payment.mmd` | 5.3 |
+| rabbitmq-topology | `diagrams/rabbitmq-topology.mmd` | 6.2 |
+| retry-dlq | `diagrams/retry-dlq.mmd` | 6.2 |
+| saga-happy | `diagrams/saga-happy.mmd` | 7.3 |
+| saga-payment-failed | `diagrams/saga-payment-failed.mmd` | 7.4 |
+| saga-hold-expired | `diagrams/saga-hold-expired.mmd` | 7.5 |
+| saga-late-payment-closed | `diagrams/saga-late-payment-closed.mmd` | 7.6 |
+| saga-late-payment | `diagrams/saga-late-payment.mmd` | 7.6 |
+| saga-cancel-refund | `diagrams/saga-cancel-refund.mmd` | 7.7 |
+| saga-duplicate | `diagrams/saga-duplicate.mmd` | 7.8 |
+| saga-payment-down | `diagrams/saga-payment-down.mmd` | 7.8 |
+| onboarding-mini-saga | `diagrams/onboarding-mini-saga.mmd` | 7.9 |
+| state-reservation | `diagrams/state-reservation.mmd` | 7.10 |
+| state-payment | `diagrams/state-payment.mmd` | 7.10 |
+| outbox | `diagrams/outbox.mmd` | 8.1 |
+| saga-out-of-order | `diagrams/saga-out-of-order.mmd` | 8.5 |
+| deployment | `diagrams/deployment.mmd` | 11.2 |
+
+Секој дијаграм е наведен во текстот на означениот дел.
 
 ## Содржина
 
@@ -28,6 +60,8 @@
 14. План за имплементација
 15. Ризици и ограничувања
 16. Речник
+
+Прилог: [`.proto` датотеки](prilog-proto.md)
 
 ---
 
@@ -250,7 +284,11 @@ flowchart TB
   на тело.
 - Рути со `slug` (`/api/providers/:slug/...`): прво `Catalog.GetProviderBySlug`, потоа повик до сервисот-сопственик
   со `provider_id` и `x-tenant-id`.
-- Композиции: `GET /api/accounts/me` = `Auth.GetAccount` + (за Давател) `Catalog.GetProvider`.
+- Слободни `slug` рути: преведувањето `slug` → `provider_id` се кешира 60 s во меморија (slug-овите не се менуваат).
+- Композиции (одговор од два сервиса): `GET /api/accounts/me` = `Auth.GetAccount` + (за Давател)
+  `Catalog.GetProvider` за `{slug, timeZone}`; `GET /api/provider/reservations` = `Reservation.ListProviderReservations`
+  + `Auth.GetConsumerNames` (името и е-поштата на клиентот ги знае само `auth`); `GET /api/reservations/:id/payment`
+  = `Reservation.GetReservation` + `Payment.GetPaymentForReservation` (види подолу).
 
 **HTTP рути (од мапата на API-то на монолитот):**
 
@@ -263,16 +301,24 @@ flowchart TB
 | `GET/POST /api/provider/services`, `PATCH /api/provider/services/:id`, `POST .../:id/archive` | Давател | `Catalog.ListServices/CreateService/UpdateService/ArchiveService` |
 | `GET/PUT /api/provider/schedule` | Давател | `Catalog.GetSchedule/ReplaceSchedule` |
 | `GET/POST /api/provider/exceptions`, `DELETE /api/provider/exceptions/:id` | Давател | `Catalog.ListExceptions/CreateException/DeleteException` |
-| `GET /api/providers`, `GET /api/providers/:slug` | јавно | `Catalog.ListProviders`, `Catalog.GetProviderBySlug` |
+| `GET /api/providers`, `GET /api/providers/:slug` | јавно | `Catalog.ListProviders`, `Catalog.GetPublicProvider` (профил + активни услуги) |
 | `GET /api/providers/:slug/slots` | јавно | `Catalog.GetProviderBySlug`, `Reservation.GetSlots` |
 | `POST /api/providers/:slug/reservations` (`Idempotency-Key`) | Клиент | `Catalog.GetProviderBySlug`, `Reservation.CreateReservation` |
 | `POST /api/reservations/:id/cancel` (`Idempotency-Key`) | Клиент, Давател | `Reservation.CancelReservation` |
 | `POST /api/reservations/:id/reschedule` (`Idempotency-Key`) | Клиент | `Reservation.RescheduleReservation` |
-| `POST /api/reservations/:id/rating`, `GET /api/providers/:slug/ratings` | Клиент; јавно | `Reservation.RateReservation/ListRatings` |
-| `GET /api/provider/reservations` | Давател | `Reservation.ListProviderReservations` |
+| `POST /api/reservations/:id/rating` | Клиент | `Reservation.RateReservation` |
+| `GET /api/providers/:slug/ratings` | јавно | `Catalog.GetProviderBySlug`, `Reservation.ListRatings` |
+| `GET /api/provider/reservations` | Давател | `Reservation.ListProviderReservations`, `Auth.GetConsumerNames` |
 | `POST /api/provider/reservations/:id/confirm`, `.../no-show` | Давател | `Reservation.ConfirmReservation/MarkNoShow` |
 | `GET /api/me/reservations` | Клиент | `Reservation.ListConsumerReservations` |
-| **`GET /api/reservations/:id/payment`** (нова) | Клиент-сопственик, Давател | `Payment.GetPaymentForReservation` |
+| **`GET /api/reservations/:id/payment`** (нова) | Клиент-сопственик, Давател | `Reservation.GetReservation`, потоа `Payment.GetPaymentForReservation` |
+
+**Зошто патот на плаќањето има два повика.** Табелите на `payment` се заштитени со RLS по `provider_id`, па секој
+повик до `payment` мора да носи `x-tenant-id`. Клиентот (Consumer) не го знае `providerId`. Затоа `gateway` прво
+повикува `Reservation.GetReservation(id)`: тој повик ја проверува сопственоста (клиентот на резервацијата, нејзиниот
+давател или `ADMIN`; инаку `NOT_FOUND`) и го враќа `provider_id`, кој `gateway` го става во `x-tenant-id` на
+вториот повик. Ако плаќање уште нема (настанот `reservation.held` не е обработен), `payment` враќа `NOT_FOUND`, а
+`gateway` одговара `404 PAYMENT_NOT_READY` (UI покажува „подготовка на плаќање“).
 
 Превод на грешки: `AppError(code, message)` во сервисот → gRPC статус + trailers `x-error-code`, `x-http-status`
 → `gateway` враќа HTTP со истиот статус што го враќал монолитот. `UNAVAILABLE` → 503 `UPSTREAM_UNAVAILABLE`,
@@ -291,12 +337,17 @@ flowchart TB
 - **HTTP:** Better Auth на `:3010/api/auth/*` (преку `gateway`), `/health`. `BETTER_AUTH_URL` е јавниот origin што
   го гледа прелистувачот.
 - **gRPC (`rd.auth.v1.AuthService`):** `ValidateSession(cookie_header)`, `Onboard(user_id, role, slug?, time_zone?)`,
-  `GetAccount(user_id)`, `UpdateProfile(user_id, name?, date_of_birth?)`, `GetConsumerNames(ids[])`.
+  `GetAccount(user_id)`, `UpdateProfile(user_id, name?, date_of_birth?, clear_date_of_birth)`, `GetConsumerNames(ids[])` (непознати id се
+  изоставаат).
 - **Објавува:** `account.onboarded`. **Потрошува:** ништо.
 - **Синхрона зависност:** `catalog` (`CreateProvider` при onboarding на Давател).
 - **Onboarding како мини-saga** (дијаграм во 7.9): `CreateProvider` се повикува **пред** да се запише улогата, за
-  зафатен `slug` да се одбие веднаш. Ако записот на улогата потоа не успее, редот во `catalog` е безопасен, а
-  повторниот обид е идемпотентен.
+  зафатен `slug` да се одбие веднаш (`SLUG_TAKEN`). Ако записот на улогата потоа не успее, редот во `catalog` е
+  безопасен, а повторниот обид е идемпотентен. Ако `catalog` е недостапен, onboarding завршува со 503 и **не**
+  остава ред во `account_role`.
+- `ValidateSession` прима суров `Cookie` заглавие и повикува `auth.api.getSession`; сесија без улога се враќа како
+  `Session` без `role` (корисникот е најавен, но не е поминал onboarding); невалидна или истечена сесија дава
+  `UNAUTHENTICATED`.
 - Улогата се запишува еднаш и не се менува.
 
 ### 4.3 `catalog`
@@ -308,7 +359,8 @@ context“ за `reservation`.
   `catalog.provider_exception`, `outbox`, `processed_message`. Шемата се вика `catalog` (во монолитот
   `reservation.*`), па SQL се пренесува речиси дословно.
 - **gRPC (`rd.catalog.v1.CatalogService`):** `CreateProvider` (идемпотентен по `provider_id`, `SLUG_TAKEN` при
-  конфликт), `GetProvider`, `GetProviderBySlug`, `ListProviders`, `GetSettings`, `UpdateSettings`, `ListServices`,
+  конфликт), `GetProvider`, `GetProviderBySlug`, `GetPublicProvider` (јавен профил + неархивирани услуги),
+  `ListProviders`, `GetSettings`, `UpdateSettings`, `ListServices`,
   `CreateService`, `UpdateService`, `ArchiveService`, `GetSchedule`, `ReplaceSchedule`, `ListExceptions`,
   `CreateException`, `DeleteException`, `GetFee`, **`GetBookingContext(provider_id, service_ids[])`**.
 - **Објавува/потрошува:** ништо во оваа фаза (queue `catalog.events` е создадена, но без binding).
@@ -316,7 +368,11 @@ context“ за `reservation`.
 - Улогата `PROVIDER` е потребна за рутите за управување; `x-actor-id` е id на давателот, а несовпаѓање дава
   `FORBIDDEN`.
 - `PAY_UPFRONT` е сега **дозволен** (одбивањето со 422 од монолитот се отстранува).
-- При креирање на давател се создава и стандардна провизија со `amount = 0`.
+- При креирање на давател се создава и стандардна провизија со `amount = 0` (опис „Platform fee“) во истата
+  трансакција; `GetFee` ја враќа најновата провизија на давателот. API за менување на провизија нема (подоцна:
+  Platform Admin).
+- Пребарувањето по име во именикот бара по `provider.display_name` (копија на името на сметката, зашто `catalog` не
+  ја гледа табелата `user`).
 
 ### 4.4 `reservation`
 
@@ -330,10 +386,18 @@ context“ за `reservation`.
   `ListConsumerReservations`, `GetReservation`, `RateReservation`, `ListRatings`.
 - **Објавува:** `reservation.held`, `reservation.confirmed`, `reservation.expired`, `reservation.cancelled`,
   `payment.refund_requested`.
-- **Потрошува:** `payment.succeeded`, `payment.failed`.
+- **Потрошува:** `payment.succeeded`, `payment.failed` (точно овие два routing key; види 6.2).
+- **Saga handler-и:** `payment.succeeded` → `PENDING → CONFIRMED` + `reservation.confirmed`; ако резервацијата е веќе
+  `EXPIRED` или `CANCELLED`, нема промена на статус, а се објавува `payment.refund_requested` (`LATE_PAYMENT`); ако е
+  веќе `CONFIRMED`, нема ефект. `payment.failed` → `PENDING → CANCELLED` (`cancelledBy = SYSTEM`) +
+  `reservation.cancelled`; во друг статус нема ефект.
 - **Синхрона зависност:** `catalog`. `GetBookingContext` се повикува **пред** да се отвори трансакцијата (слотови и
   креирање); `GetProvider` при откажување (за `cancellation_cutoff_minutes`). Ако `catalog` не одговара за 2 s,
   барањето завршува со `UPSTREAM_UNAVAILABLE` (503) и ништо не се запишува.
+- **Snapshot при резервација:** `GetBookingContext` враќа податоци што `reservation` ги **копира** во својата база
+  (наслов, траење, `buffer`, цена, валута и `payment_mode` на секоја услуга; `slug`, име и `fee_id`/`fee_amount` на
+  давателот), па подоцнежна промена во `catalog` не ја менува постојната резервација. `payment_mode` на
+  резервацијата е најстриктниот од избраните услуги (`PAY_UPFRONT`, па `PAY_ON_SITE`, па `FREE`).
 - **Правило за статус при креирање:** `PAY_UPFRONT` е секогаш `PENDING` (со `expires_at`), без оглед на
   `auto_confirm`; во останатите режими важи `auto_confirm`.
 - **Sweeper** (`@nestjs/schedule`): `PENDING` со поминат `expires_at` → `EXPIRED` (+ `reservation.expired`),
@@ -346,13 +410,17 @@ context“ за `reservation`.
 **Одговорност.** Нов код (во монолитот постоеја само табели): плаќање и checkout кај симулиран провајдер, webhook,
 ненадоместлив ledger.
 
-- **Податоци:** `payment.payment`, `payment.ledger` (само додавање), `payment.webhook_event`, `outbox`,
-  `processed_message`.
+- **Податоци:** `payment.payment`, `payment.ledger` (само додавање), `payment.webhook_event`,
+  `payment.reservation_closure` (за неподредени настани, види 8.5), `outbox`, `processed_message`.
 - **gRPC (`rd.payment.v1.PaymentService`):** `GetPaymentForReservation`, `ListLedger`.
 - **HTTP на `:3040`:** `/health`, MockPay (`GET /mockpay/checkout/:ref`, `POST /mockpay/checkout/:ref/pay|decline`),
   `POST /webhooks/mockpay` (потпишан webhook).
 - **Потрошува:** `reservation.held`, `reservation.expired`, `reservation.cancelled`, `payment.refund_requested`.
 - **Објавува:** `payment.succeeded`, `payment.failed`, `payment.refunded`.
+- **Handler-и:** `reservation.held` → `payment` `PENDING` + ledger `PENDING` + checkout референца (случаен токен од 24
+  бајти); `reservation.expired` и `reservation.cancelled` → `PENDING → CANCELLED` (враќање на пари при откажување на
+  веќе платена резервација е во D7a); `payment.refund_requested` → `SUCCEEDED → REFUNDED` + ledger `REFUNDED` +
+  `payment.refunded`. Двата пата на задоцнето плаќање се опишани во 7.6.
 - **MockPay.** Страница со износ, валута и резервација и копчиња **Pay** / **Decline**. Копчето испраќа webhook
   `{eventId, ref, outcome, amount, currency, occurredAt}` со заглавие
   `X-MockPay-Signature: hex(hmac_sha256(MOCKPAY_WEBHOOK_SECRET, rawBody))`, па го пренасочува прелистувачот назад
@@ -367,7 +435,8 @@ context“ за `reservation`.
 
 Чист потрошувач: слуша `#` на `notification.events`, обработува `reservation.held|confirmed|expired|cancelled`,
 `payment.succeeded|refunded`, `account.onboarded`, останатите ги игнорира. „Праќање“ е структуриран лог ред плус
-ред во `notification` (без е-пошта). Нема gRPC, само `/health`. Првите што се отсекуваат ако се потроши времето.
+ред во таблата `notification(id, type, reservation_id, provider_id, recipient_hint, body, created_at)` во
+`notification_db` (без е-пошта). Нема gRPC, само `/health`. Првите што се отсекуваат ако се потроши времето.
 
 ---
 
@@ -403,6 +472,11 @@ context“ за `reservation`.
 прозорецот на резервацијата (го проверува `guard_booking_window`).
 
 ### 5.3 Табели по сервис
+
+Табелите и дијаграмите подолу се составени од плановите на сервисите (D3a, D3b, D5, D6a): имињата на табелите и
+колоните што ги именува планот, плус колоните на заедничките табели од `@rd/service-kit` (5.4). Колоните што
+дополнително ги донесува монолитот (на пр. временски ознаки `created_at`/`updated_at`) се изоставени од
+дијаграмите заради читливост. Сите ER дијаграми имаат **текстуални id наместо странски клучеви преку бази**.
 
 #### `auth_db` (шема `auth`)
 
@@ -618,9 +692,10 @@ erDiagram
 | Табела | Клучни колони |
 |---|---|
 | `payment` | `id`, `provider_id`, `reservation_id` (unique), `consumer_id`, `amount`, `currency`, `fee_amount`, `status`, `expires_at`, `checkout_ref` (unique) |
-| `ledger` | `id`, `provider_id`, `consumer_id`, `payment_id`, `amount`, `platform_fee`, `service_cost`, `status` |
-| `webhook_event` | `event_id` (pk) |
-| `outbox`, `processed_message` | |
+| `ledger` | `id`, `provider_id`, `consumer_id`, `payment_id`, `amount` (бруто), `platform_fee`, `service_cost`, `status` |
+| `webhook_event` | `event_id` (pk): дедупликација на webhook-ови |
+| `reservation_closure` | `reservation_id` (pk), `provider_id`, `status` (`EXPIRED`/`CANCELLED`), `closed_at`: за настани што стигнале пред плаќањето (8.5) |
+| `outbox`, `processed_message` | види 5.4 |
 
 ```mermaid
 %% name: er-payment
@@ -633,10 +708,10 @@ erDiagram
     string consumer_id
     decimal amount
     string currency
-    decimal fee_amount
+    decimal fee_amount "snapshot"
     string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
     timestamptz expires_at
-    string checkout_ref UK
+    string checkout_ref UK "= payment_service_ref"
   }
   LEDGER {
     uuid id PK
@@ -651,13 +726,39 @@ erDiagram
   WEBHOOK_EVENT {
     string event_id PK "dedupe of provider webhooks"
   }
+  RESERVATION_CLOSURE {
+    string reservation_id PK "text id, no FK"
+    string provider_id
+    string status "EXPIRED, CANCELLED"
+    timestamptz closed_at
+  }
 ```
+
+`webhook_event` и `reservation_closure` не се врзани со странски клуч: првата се проверува пред да се допре
+`payment`, а втората по дефиниција постои кога редот во `payment` уште го нема. Enum-от `LedgerStatus` во
+`payment.proto` ги има и вредностите `LEDGER_COMPLETED` (наследена од монолитот; saga-та не ја користи) и
+`LEDGER_PENDING|SUCCEEDED|FAILED|REFUNDED` (префиксот `LEDGER_` е само заради proto, во базата се пишува без него).
 
 - **Ledger само за додавање:** тригер `guard_ledger_immutability` забранува `UPDATE` и `DELETE`; `payment_app` нема
   такви права. Исправки се прават исклучиво со нови редови (напр. `SUCCEEDED` па `REFUNDED`).
 - **Премини на `payment.status`:** `PENDING → SUCCEEDED | FAILED | CANCELLED`, `SUCCEEDED → REFUNDED`; сè друго се
   одбива (`guard_payment_status`).
 - **RLS** по `provider_id` врз `payment` и `ledger`.
+
+### 5.4 Заеднички табели: `outbox` и `processed_message`
+
+Ги има во секоја шема што објавува или консумира настани (`auth`, `reservation`, `payment`, `notification`; во
+`catalog` се создадени, но не се користат). SQL го дава `@rd/service-kit` (`outbox.sql`) и се вметнува во првата
+миграција на секој сервис. Табелите немаат RLS: не содржат tenant податоци за читање, а ги пишуваат релејот и
+потрошувачот без tenant контекст.
+
+| Табела | Колони | Намена |
+|---|---|---|
+| `outbox` | `id` (uuid, = `envelope.id`), `routing_key`, `payload` (jsonb, целиот envelope), `created_at`, `published_at`, `attempts`, `last_error` | настани чекаат објавување; индекс врз необјавени редови |
+| `processed_message` | `message_id` (uuid, pk), `type`, `processed_at` | дедупликација на примени пораки |
+
+Улогата `<svc>_app` добива `SELECT, INSERT, UPDATE, DELETE` врз `outbox` и `SELECT, INSERT, DELETE` врз
+`processed_message`.
 
 ---
 
@@ -677,8 +778,11 @@ erDiagram
 
 ### 6.1 Синхроно: gRPC + Protobuf
 
-Контрактите (`.proto`) живеат во `packages/proto`, пакетите се викаат `rd.<service>.v1`. Типовите се генерираат со
-`ts-proto`. Правила: инстанти како `google.protobuf.Timestamp`; износи и децимали како `string` (`"1500.00"`), за да
+Контрактите (`.proto`) живеат во `packages/proto/proto/` (по една датотека за сервис, плус `common.proto` и
+`health.proto`; вкупно 36 RPC), пакетите се викаат `rd.<service>.v1`. Целите датотеки се во [прилогот](prilog-proto.md).
+Типовите се генерираат со `ts-proto` (само TypeScript типови и интерфејси за Nest контролерите); самото
+серијализирање на Protobuf го прави `@grpc/proto-loader` при извршување, со исти опции кај сите сервиси и клиенти.
+Правила (напишани како коментар на врвот на `common.proto`): инстанти како `google.protobuf.Timestamp`; износи и децимали како `string` (`"1500.00"`), за да
 нема грешки со децимална точка/заокружување; id како `string`; локален датум (`2026-12-10`) и време (`09:30`) како
 `string`; `optional` за nullable полиња. Полињата ги следат JSON облиците на монолитот (snake_case), за `gateway` да
 врати идентичен одговор.
@@ -688,10 +792,31 @@ erDiagram
 | Сервис | RPC |
 |---|---|
 | `AuthService` | `ValidateSession`, `Onboard`, `GetAccount`, `UpdateProfile`, `GetConsumerNames` |
-| `CatalogService` | `CreateProvider`, `GetProvider`, `GetProviderBySlug`, `ListProviders`, `GetSettings`, `UpdateSettings`, `ListServices`, `CreateService`, `UpdateService`, `ArchiveService`, `GetSchedule`, `ReplaceSchedule`, `ListExceptions`, `CreateException`, `DeleteException`, `GetFee`, `GetBookingContext` |
+| `CatalogService` | `CreateProvider`, `GetProvider`, `GetProviderBySlug`, `GetPublicProvider`, `ListProviders`, `GetSettings`, `UpdateSettings`, `ListServices`, `CreateService`, `UpdateService`, `ArchiveService`, `GetSchedule`, `ReplaceSchedule`, `ListExceptions`, `CreateException`, `DeleteException`, `GetFee`, `GetBookingContext` |
 | `ReservationService` | `GetSlots`, `CreateReservation`, `CancelReservation`, `RescheduleReservation`, `ConfirmReservation`, `MarkNoShow`, `ListProviderReservations`, `ListConsumerReservations`, `GetReservation`, `RateReservation`, `ListRatings` |
 | `PaymentService` | `GetPaymentForReservation`, `ListLedger` |
-| сите | `grpc.health.v1.Health` |
+| сите | `grpc.health.v1.Health` (`Check`, `Watch`) |
+
+Вкупно: `AuthService` 5, `CatalogService` 18, `ReservationService` 11, `PaymentService` 2 RPC. Секој RPC од табелата е
+употребен во рутите на `gateway` (4.1) или меѓу сервисите (`CreateProvider`, `GetBookingContext`, `GetProvider`,
+`GetReservation`).
+
+Одлуки вградени во самите пораки (запишани како коментари во `.proto`):
+
+- **Идентитетот на повикувачот не е во телото** туку во метаподатоците; ид-овите во телото што го дуплираат (на пр.
+  `consumer_id` во `CreateReservationRequest`) се проверуваат дека се еднакви на `x-actor-id`.
+- **Делумно ажурирање:** `optional` поле = „постави“, неподесено = непроменето; за JSON `null` на монолитот постојат
+  булови `clear_bio` и `clear_date_of_birth`.
+- **`Idempotency-Key`** на монолитот е поле `idempotency_key` во `CreateReservationRequest`,
+  `CancelReservationRequest` и `RescheduleReservationRequest`.
+- **`http_status`** во `ReservationResult`/`RescheduleResult` го пренесува статусот што го враќал монолитот (201 или
+  200; при повторно пуштање зачуваниот статус), па `gateway` одговара идентично.
+- **Слотови** се `string` прикажани во бараната часовна зона со офсет (`2026-12-10T09:00:00+01:00`), точно како JSON
+  на монолитот, а не `Timestamp`.
+- **`Reservation`** ги носи полињата на монолитот плус додатоци за saga-та (`provider_id`, `consumer_id`,
+  `payment_mode`, `fee_amount`); `gateway` ги враќа само полињата на монолитот.
+- **Листа на резервации за давател:** `consumer_id` се враќа од `reservation`, а името и е-поштата ги
+  додава `gateway` од `Auth.GetConsumerNames`.
 
 #### Метаподатоци
 
@@ -709,9 +834,12 @@ erDiagram
 
 - Рок **2 s** на секој повик. Ако `catalog` е недостапен, `reservation` враќа `UPSTREAM_UNAVAILABLE` (503), без да
   чека и без да запише ништо.
-- Сервисите фрлаат `AppError(code, message)` (кодовите од монолитот + нови: `SLUG_TAKEN`, `PAYMENT_REQUIRED`,
-  `UPSTREAM_UNAVAILABLE`, `UPSTREAM_TIMEOUT`). `@rd/service-kit` го мапира во gRPC статус со trailers
-  `x-error-code` и `x-http-status`; `gateway` го враќа во HTTP `{error, message}` со истиот статус како монолитот.
+- Сервисите фрлаат `AppError(code, message)` (кодовите од монолитот + нови: `UNAUTHENTICATED` 401, `ROLE_REQUIRED`
+  403, `PAYMENT_REQUIRED` 409, `PAYMENT_NOT_READY` 404, `UPSTREAM_UNAVAILABLE` 503, `UPSTREAM_TIMEOUT` 504, `INTERNAL`
+  500). `@rd/service-kit` го мапира во gRPC статус со trailers `x-error-code` и `x-http-status` (плус `x-error-details`
+  за дополнителни полиња, на пр. листа на грешки од валидација); `gateway` го враќа во HTTP `{error, message}` со
+  истиот статус како монолитот. Ако trailers нема, `UNAVAILABLE` → 503 `UPSTREAM_UNAVAILABLE`, `DEADLINE_EXCEEDED` →
+  504 `UPSTREAM_TIMEOUT`.
 
 | gRPC статус | HTTP | Пример |
 |---|---|---|
@@ -726,60 +854,291 @@ erDiagram
 
 (Точниот HTTP статус на секој `AppError` код е еден-на-еден од монолитот; табелата покажува типични примери.)
 
-#### Извадок од `catalog.proto` (нацрт)
+#### Извадоци од вистинските `.proto` датотеки
+
+Извадоците се копирани од `packages/proto/proto/` (без измени; со `// ...` е означено изоставено место). Целите
+датотеки се во [прилогот](prilog-proto.md).
+
+**`common.proto`: заеднички типови** (`PaymentMode` е и snapshot-вредност во резервацијата):
 
 ```proto
-// нацрт — D1b го заменува со вистинската датотека
+enum Currency {
+  CURRENCY_UNSPECIFIED = 0;
+  EUR = 1;
+  MKD = 2;
+}
+
+// Per-service payment mode (also the reservation's snapshot).
+enum PaymentMode {
+  PAYMENT_MODE_UNSPECIFIED = 0;
+  FREE = 1;
+  PAY_ON_SITE = 2;
+  PAY_UPFRONT = 3;
+}
+
+message Money {
+  string amount = 1;  // decimal string, 2 decimals
+  Currency currency = 2;
+}
+
+// Resolved caller (monolith `Actor`).
+message Actor {
+  string user_id = 1;
+  optional Role role = 2;           // unset = signed in but not onboarded
+  optional string provider_id = 3;  // = user_id when role is PROVIDER
+  optional string consumer_id = 4;  // = user_id when role is CONSUMER
+}
+```
+
+**`catalog.proto`: услугата и контекстот за резервирање** (`GetBookingContext` го користи `reservation`):
+
+```proto
 syntax = "proto3";
+
 package rd.catalog.v1;
 
+import "common.proto";
+import "google/protobuf/timestamp.proto";
+
+// catalog service (gRPC 50052): providers, fee, services, schedule, exceptions, booking context.
+// Provider-management RPCs (GetSettings .. DeleteException) require x-actor-role = PROVIDER and
+// provider_id == x-actor-id, else FORBIDDEN. Public RPCs need no actor.
 service CatalogService {
+  // Called by auth on provider onboarding. Idempotent on provider_id; also creates the default fee (0).
+  // Another id owning the slug -> SLUG_TAKEN.
   rpc CreateProvider(CreateProviderRequest) returns (Provider);
+  rpc GetProvider(GetProviderRequest) returns (Provider);
   rpc GetProviderBySlug(GetProviderBySlugRequest) returns (Provider);
-  // ... останатите RPC
+  // GET /api/providers/:slug (public profile + non-archived services).
+  rpc GetPublicProvider(GetProviderBySlugRequest) returns (PublicProvider);
+  // GET /api/providers
+  rpc ListProviders(ListProvidersRequest) returns (ListProvidersResponse);
+
+  rpc GetSettings(GetSettingsRequest) returns (Settings);
+  rpc UpdateSettings(UpdateSettingsRequest) returns (Settings);
+
+  rpc ListServices(ListServicesRequest) returns (ListServicesResponse);
+  rpc CreateService(CreateServiceRequest) returns (Service);
+  rpc UpdateService(UpdateServiceRequest) returns (Service);
+  rpc ArchiveService(ArchiveServiceRequest) returns (Service);
+
+  rpc GetSchedule(GetScheduleRequest) returns (Schedule);
+  rpc ReplaceSchedule(ReplaceScheduleRequest) returns (Schedule);
+
+  rpc ListExceptions(ListExceptionsRequest) returns (ListExceptionsResponse);
+  rpc CreateException(CreateExceptionRequest) returns (ProviderException);
+  rpc DeleteException(DeleteExceptionRequest) returns (rd.common.v1.Empty);
+
+  rpc GetFee(GetFeeRequest) returns (Fee);
+
+  // Used by reservation (slots, create). Same rules as the monolith's getBookingContext: unknown/archived service ->
+  // SERVICE_NOT_BOOKABLE, mixed currencies -> MIXED_CURRENCY, unknown provider -> NOT_FOUND.
   rpc GetBookingContext(GetBookingContextRequest) returns (BookingContext);
 }
+
+// ...
+
+// ---- booking context (monolith `BookingContext` + slug, name, fee)
 
 message GetBookingContextRequest {
   string provider_id = 1;
   repeated string service_ids = 2;
 }
 
-message BookingContext {
-  ProviderInfo provider = 1;          // slug, name, time_zone, правила за слотови
-  repeated ServiceInfo services = 2;  // наслов, траење, buffer, цена, валута, payment_mode
-  repeated ScheduleInterval schedule = 3;
-  repeated ExceptionInterval exceptions = 4;
-  Fee fee = 5;                        // активна провизија на платформата
+message BookingProvider {
+  string id = 1;
+  string slug = 2;
+  string name = 3;
+  string time_zone = 4;
+  int32 cancellation_cutoff_minutes = 5;
+  int32 min_notice_minutes = 6;
+  int32 max_advance_days = 7;
+  int32 pending_hold_minutes = 8;
+  bool auto_confirm = 9;
 }
 
-message Fee {
+message BookingService {
   string id = 1;
-  string amount = 2;                  // децимален string, на пр. "0.00"
+  string title = 2;
+  string price = 3;
+  rd.common.v1.Currency currency = 4;
+  int32 duration = 5;
+  int32 buffer_minutes = 6;
+  rd.common.v1.PaymentMode payment_mode = 7;
+}
+
+message BookingFee {
+  string id = 1;
+  string amount = 2;
+}
+
+message BookingContext {
+  BookingProvider provider = 1;
+  repeated BookingService services = 2;  // in the order of service_ids
+  repeated ScheduleInterval schedule = 3;
+  repeated rd.common.v1.TimeRange exceptions = 4;  // only exceptions ending after now()
+  BookingFee fee = 5;
+}
+```
+
+**`reservation.proto`: креирање на резервација** (`CreateReservation` носи `idempotency_key`; одговорот го носи
+`http_status`):
+
+```proto
+enum ReservationStatus {
+  RESERVATION_STATUS_UNSPECIFIED = 0;
+  PENDING = 1;
+  CONFIRMED = 2;
+  COMPLETED = 3;
+  CANCELLED = 4;
+  EXPIRED = 5;
+  NO_SHOW = 6;
+}
+
+// ...
+
+// Monolith `ReservationResponse` (id, providerSlug, status, startAt, endAt, expiresAt, price, currency, services)
+// plus fields the saga and the payment route need. The gateway returns only the monolith fields.
+message Reservation {
+  string id = 1;
+  string provider_slug = 2;
+  ReservationStatus status = 3;
+  google.protobuf.Timestamp start_at = 4;
+  google.protobuf.Timestamp end_at = 5;  // excludes the buffer
+  optional google.protobuf.Timestamp expires_at = 6;
+  string price = 7;
+  rd.common.v1.Currency currency = 8;
+  repeated ReservationServiceRef services = 9;
+  // extras
+  string provider_id = 10;
+  string consumer_id = 11;
+  rd.common.v1.PaymentMode payment_mode = 12;
+  string fee_amount = 13;
+}
+
+// `http_status` is what the monolith returned (201 for create/reschedule, 200 for cancel; replays return the stored
+// status).
+message ReservationResult {
+  int32 http_status = 1;
+  Reservation reservation = 2;
+}
+
+message RescheduleResult {
+  int32 http_status = 1;
+  Reservation cancelled = 2;
+  Reservation created = 3;
+}
+
+// ...
+
+message CreateReservationRequest {
+  string provider_id = 1;
+  string consumer_id = 2;  // must equal x-actor-id
+  repeated string service_ids = 3;
+  google.protobuf.Timestamp start_at = 4;
+  string idempotency_key = 5;
+}
+```
+
+**`payment.proto`: услуга и порака за плаќање** (`LEDGER_` префиксот е заради опсегот на enum вредностите во proto3):
+
+```proto
+// payment service (gRPC 50054). The MockPay checkout page and the webhook are HTTP on 3040, not gRPC.
+// Payment rows are RLS-protected: callers set x-tenant-id = the reservation's provider id.
+service PaymentService {
+  // GET /api/reservations/:id/payment. Access: the reservation's consumer or provider (x-actor-*); the gateway has
+  // already checked via Reservation.GetReservation. No payment yet -> NOT_FOUND (gateway: 404 PAYMENT_NOT_READY).
+  rpc GetPaymentForReservation(GetPaymentForReservationRequest) returns (Payment);
+  // Provider-facing ledger (optional UI). provider_id must equal x-actor-id.
+  rpc ListLedger(ListLedgerRequest) returns (ListLedgerResponse);
+}
+
+enum PaymentStatus {
+  PAYMENT_STATUS_UNSPECIFIED = 0;
+  PENDING = 1;
+  SUCCEEDED = 2;
+  FAILED = 3;
+  CANCELLED = 4;
+  REFUNDED = 5;
+}
+
+// Values carry a LEDGER_ prefix (proto enum values are package-scoped); strip it for the DB/JSON name.
+enum LedgerStatus {
+  LEDGER_STATUS_UNSPECIFIED = 0;
+  LEDGER_PENDING = 1;
+  LEDGER_SUCCEEDED = 2;
+  LEDGER_COMPLETED = 3;
+  LEDGER_FAILED = 4;
+  LEDGER_REFUNDED = 5;
+}
+
+message Payment {
+  string id = 1;
+  string reservation_id = 2;
+  PaymentStatus status = 3;
+  string amount = 4;
+  rd.common.v1.Currency currency = 5;
+  optional string checkout_url = 6;  // set while PENDING
+  google.protobuf.Timestamp created_at = 7;
+  google.protobuf.Timestamp updated_at = 8;
+  // extras
+  string provider_id = 9;
+  string consumer_id = 10;
+  string fee_amount = 11;
+  optional google.protobuf.Timestamp expires_at = 12;
 }
 ```
 
 `GetBookingContext` ги враќа правилата на `ProviderCatalogService.getBookingContext` од монолитот (непозната или
-архивирана услуга = иста грешка, мешани валути = `MIXED_CURRENCY`) плус `slug`, `name` и `fee`.
+архивирана услуга = `SERVICE_NOT_BOOKABLE`, мешани валути = `MIXED_CURRENCY`, непознат давател = `NOT_FOUND`) плус
+`slug`, `name` и `fee`.
 
 ### 6.2 Асинхроно: RabbitMQ
 
-RabbitMQ е брокерот (споредба со Kafka во 12). Топологија:
+RabbitMQ е брокерот (споредба со Kafka во 12.2). Целата топологија е зададена декларативно во
+`infra/rabbitmq/definitions.json` и се вчитува при првиот старт на празен волумен; состојбата на живата инстанца е
+прикажана во 12.3. Корисник `rd`/`rd`, vhost `/`.
 
-- **Exchange** `reservation.events` (*topic*, durable): сите настани се објавуваат тука, routing key = тип на настан.
-- **Queue по потрошувач** `<svc>.events` (durable): `catalog`, `reservation`, `payment`, `notification`.
-- **Retry:** exchange `reservation.events.retry` (routing key `<svc>.retry`), queue `<svc>.events.retry` без потрошувач.
-- **DLX:** exchange `reservation.events.dlx` (key `<svc>.dead`), queue `<svc>.events.dlq`.
-- Корисник `rd`/`rd`, vhost `/`. Дефинициите се вчитуваат при старт од `infra/rabbitmq/definitions.json`.
+#### Exchanges
+
+| Име | Тип | Улога |
+|---|---|---|
+| `reservation.events` | topic, durable | сите настани се објавуваат тука; routing key = типот на настанот |
+| `reservation.events.retry` | topic, durable | влез во „чекалниците“ за повторен обид; key `<svc>.retry` |
+| `reservation.events.dlx` | topic, durable | dead-letter exchange за непоправливи пораки; key `<svc>.dead` |
+
+#### Queues
+
+Секој од четирите потрошувачи (`catalog`, `reservation`, `payment`, `notification`) има по три durable опашки:
+
+| Опашка | Улога | Аргументи |
+|---|---|---|
+| `<svc>.events` | главна опашка од која чита сервисот | `x-dead-letter-exchange=reservation.events.dlx`, `x-dead-letter-routing-key=<svc>.dead` |
+| `<svc>.events.retry` | чекална без потрошувач; TTL се поставува по порака | `x-dead-letter-exchange=""` (default exchange), `x-dead-letter-routing-key=<svc>.events` |
+| `<svc>.events.dlq` | мртви пораки за рачен преглед | нема |
 
 #### Bindings
 
-| Queue | Binding (routing key на `reservation.events`) | Забелешка |
+Од `reservation.events` кон главните опашки (точно овие седум; нема wildcard освен `#` за `notification`):
+
+| Опашка | Routing key | Забелешка |
 |---|---|---|
-| `reservation.events` | `payment.*` | прима `payment.succeeded` и `payment.failed`; останатите `payment.*` ги игнорира |
-| `payment.events` | `reservation.held`, `reservation.expired`, `reservation.cancelled`, `payment.refund_requested` | |
+| `reservation.events` | `payment.succeeded` | |
+| `reservation.events` | `payment.failed` | |
+| `payment.events` | `reservation.held` | |
+| `payment.events` | `reservation.expired` | |
+| `payment.events` | `reservation.cancelled` | |
+| `payment.events` | `payment.refund_requested` | |
 | `notification.events` | `#` | слуша сè, обработува избрани |
 | `catalog.events` | нема | резервирана за подоцнежен read model |
+
+Службени binding-и има уште осум: `reservation.events.retry` → `<svc>.events.retry` (key `<svc>.retry`) и
+`reservation.events.dlx` → `<svc>.events.dlq` (key `<svc>.dead`), по еден за секој сервис.
+
+`reservation` е врзана на точно `payment.succeeded` и `payment.failed`, **не** на `payment.*`. Причина: wildcard-от би
+му ги доставувал и `payment.refund_requested` (го објавува самата `reservation`) и `payment.refunded` (за
+`notification`), кои не му значат ништо. Дополнително, секој потрошувач потврдува (`ack`) и игнорира секој тип на
+настан за кој нема handler, познат или непознат, па ново објавен тип не ја блокира опашката.
 
 ```mermaid
 %% name: rabbitmq-topology
@@ -795,7 +1154,7 @@ flowchart LR
   pubR -->|"reservation.held, confirmed, expired, cancelled<br/>payment.refund_requested"| ex
   pubP -->|"payment.succeeded, failed, refunded"| ex
   pubA -->|"account.onboarded"| ex
-  ex -->|"payment.*"| qr
+  ex -->|"payment.succeeded<br/>payment.failed"| qr
   ex -->|"reservation.held, expired, cancelled<br/>payment.refund_requested"| qp
   ex -->|"#"| qn
   qr --> cr["reservation (потрошувач)"]
@@ -806,8 +1165,9 @@ flowchart LR
 
 #### Retry и dead-letter
 
-Неуспешна порака не се враќа веднаш (би настанала бесконечна јамка), туку се префрла на „чекална“ опашка со TTL по
-порака, па се враќа **само во опашката на сервисот што згрешил** (не кај сите претплатници).
+Неуспешна порака не се враќа веднаш (би настанала бесконечна јамка), туку потрошувачот ја објавува како копија во
+чекална опашка со TTL по порака; кога TTL ќе истече, пораката преку default exchange се враќа **само во опашката на
+сервисот што згрешил** (не кај сите претплатници).
 
 ```mermaid
 %% name: retry-dlq
@@ -820,36 +1180,51 @@ flowchart LR
   dlx{{"reservation.events.dlx<br/>(key svc.dead)"}}
   dlq["svc.events.dlq"]
   ex --> q --> h
-  h -->|"грешка, обид помал од 3<br/>x-attempt + 1"| rex --> rq
+  h -->|"грешка, x-attempt помал од 3:<br/>копија со x-attempt + 1, ack на оригиналот"| rex --> rq
   rq -->|"истече TTL: default exchange, key svc.events"| q
-  h -->|"грешка по 3 обиди<br/>или невалиден envelope<br/>nack requeue=false"| dlx --> dlq
+  h -->|"4-та неуспешна достава (x-attempt = 3)<br/>или невалиден envelope:<br/>nack requeue=false"| dlx --> dlq
 ```
 
-| Неуспех број | Чекање пред повторен обид |
-|---|---|
-| 1 | 1 s |
-| 2 | 5 s |
-| 3 | 25 s |
-| по последниот дозволен обид | `nack(requeue=false)` → `<svc>.events.dlq` |
+Бројот на обиди е: **прва достава плус најмногу 3 повторни обиди, вкупно 4 доставувања**. `x-attempt` брои колку
+повторни обиди веќе се направени (ако го нема, 0).
 
-> Точниот број на обиди и чекања ги дефинира `@rd/service-kit` (D2); D1b ги усогласува со кодот.
+| Доставување | Ако handler-от падне | Чекање пред следното |
+|---|---|---|
+| 1 (прва достава, `x-attempt` 0) | retry 1 | 1 s |
+| 2 (`x-attempt` 1) | retry 2 | 5 s |
+| 3 (`x-attempt` 2) | retry 3 | 25 s |
+| 4 (`x-attempt` 3) | `nack(requeue=false)` → `<svc>.events.dlq` | нема |
+
+Најлош случај пред DLQ е околу 31 s чекање. Ако самото објавување на retry копијата падне, оригиналот се враќа во
+опашката (`requeue`), за да не се загуби.
+
+#### Што прави потрошувачот со секоја порака
+
+1. **Невалиден envelope или payload** (не поминува `@rd/contracts`) → `nack(requeue=false)` → DLQ, без retry.
+2. **Тип без handler** (познат или непознат) → `ack`, игнорирање.
+3. **Една трансакција:** `INSERT INTO processed_message ... ON CONFLICT DO NOTHING`; 0 редови = дупликат → `ack` без
+   ефект; инаку се извршува handler-от во истата трансакција (`TenantTx` со `tenantId` од envelope-от, а за
+   `tenantId = ""` обична трансакција).
+4. **Грешка во handler-от** → retry/DLQ според табелата погоре.
+5. **`ack`** дури по успешен commit.
 
 #### Својства за сигурност
 
 | Својство | Вредност |
 |---|---|
-| Exchange и queues | `durable` |
+| Exchanges и queues | `durable` |
 | Пораки | `persistent`, `messageId = event.id` |
 | Објавување | confirm channel; `published_at` се означува дури по потврда од брокерот |
 | Потврда кај потрошувач | **ручно** `ack` дури по успешен commit на обработката |
 | Prefetch | 10 |
-| Невалиден envelope | `nack(requeue=false)` → директно во DLQ |
-| Непознат тип на настан | `ack` и игнорирање |
+| Повторно поврзување | автоматско (`amqp-connection-manager`) |
 
 ### 6.3 Каталог на настани
 
 Девет настани. Сите се објавуваат **само преку outbox**, сите се консумираат **само преку идемпотентен
-потрошувач**.
+потрошувач**. Извор на вистината е `packages/contracts/src/index.ts` (zod шеми); пример за секој настан се парсира во
+тестот `contracts.spec.ts`, па овој документ не може тивко да се разидува од шемите (истите примери се во
+`docs/architecture/event-catalog.md`).
 
 | Routing key | Го објавува | Го консумираат | Значење |
 |---|---|---|---|
@@ -857,92 +1232,243 @@ flowchart LR
 | `reservation.held` | `reservation` | `payment`, `notification` | `PAY_UPFRONT` резервација е `PENDING`; плати пред `expiresAt` |
 | `reservation.confirmed` | `reservation` | `notification` | Резервацијата е `CONFIRMED` (кој било режим на плаќање) |
 | `reservation.expired` | `reservation` | `payment`, `notification` | Задржувањето истече; `payment` го откажува отворениот checkout |
-| `reservation.cancelled` | `reservation` | `payment`, `notification` | Ако била платена, `payment` враќа пари (компензација) |
+| `reservation.cancelled` | `reservation` | `payment`, `notification` | Откажана (клиент, давател, админ) или откажана од систем по `payment.failed`; ако била платена, `payment` враќа пари (D7a) |
 | `payment.succeeded` | `payment` | `reservation`, `notification` | Парите се наплатени |
 | `payment.failed` | `payment` | `reservation` | Checkout не успеа; резервација → `CANCELLED`, термин слободен |
-| `payment.refund_requested` | `reservation` | `payment` | Плаќање стигна откако резервацијата истече; врати пари |
+| `payment.refund_requested` | `reservation` | `payment` | Плаќање стигна откако резервацијата истече или се откажа; врати пари |
 | `payment.refunded` | `payment` | `notification` | Враќањето е запишано во ledger |
 
-#### Полиња на payload (верзија 1; износи како децимални string)
+#### Полиња на payload (верзија 1)
 
-| Настан | Payload |
-|---|---|
-| `account.onboarded` | `userId`, `role`, `name`, `email` |
-| `reservation.held` | `reservationId`, `providerId`, `consumerId`, `amount`, `currency`, `feeId`, `feeAmount`, `startAt`, `expiresAt` |
-| `reservation.confirmed` | `reservationId`, `providerId`, `consumerId`, `startAt`, `endAt`, `paymentMode` |
-| `reservation.expired` | `reservationId`, `providerId` |
-| `reservation.cancelled` | `reservationId`, `providerId`, `consumerId`, `cancelledBy` (`CONSUMER`/`PROVIDER`/`ADMIN`/`SYSTEM`), `paymentMode` |
-| `payment.succeeded` | `paymentId`, `reservationId`, `amount`, `currency` |
-| `payment.failed` | `paymentId`, `reservationId`, `reason` |
-| `payment.refund_requested` | `reservationId`, `paymentId`, `reason` (`LATE_PAYMENT`) |
-| `payment.refunded` | `paymentId`, `reservationId`, `amount`, `currency`, `reason` (`LATE_PAYMENT`/`CANCELLED`) |
+Типови: `id` = непразен `string`; `money` = децимален `string` со точно 2 децимали (`"1500.00"`, шаблон
+`^\d+\.\d{2}$`); `currency` = `EUR` | `MKD`; `instant` = ISO-8601 датум и време со офсет; `paymentMode` = `FREE` |
+`PAY_ON_SITE` | `PAY_UPFRONT`.
+
+| Настан | Поле | Тип |
+|---|---|---|
+| `account.onboarded` | `userId` | id |
+| | `role` | `PROVIDER` \| `CONSUMER` |
+| | `name`, `email` | string |
+| `reservation.held` | `reservationId`, `providerId`, `consumerId` | id |
+| | `amount` | money |
+| | `currency` | currency |
+| | `feeId` | id |
+| | `feeAmount` | money (snapshot на провизијата, подразбирано `"0.00"`) |
+| | `startAt`, `expiresAt` | instant |
+| `reservation.confirmed` | `reservationId`, `providerId`, `consumerId` | id |
+| | `startAt`, `endAt` | instant |
+| | `paymentMode` | paymentMode |
+| `reservation.expired` | `reservationId`, `providerId` | id |
+| `reservation.cancelled` | `reservationId`, `providerId`, `consumerId` | id |
+| | `cancelledBy` | `CONSUMER` \| `PROVIDER` \| `ADMIN` \| `SYSTEM` |
+| | `paymentMode` | paymentMode |
+| `payment.succeeded` | `paymentId`, `reservationId` | id |
+| | `amount` | money |
+| | `currency` | currency |
+| `payment.failed` | `paymentId`, `reservationId` | id |
+| | `reason` | string (на пр. `DECLINED`) |
+| `payment.refund_requested` | `reservationId`, `paymentId` | id |
+| | `reason` | `LATE_PAYMENT` |
+| `payment.refunded` | `paymentId`, `reservationId` | id |
+| | `amount` | money |
+| | `currency` | currency |
+| | `reason` | `LATE_PAYMENT` \| `CANCELLED` |
 
 ### 6.4 Формат и серијализација
 
 #### Envelope (ист за сите настани)
 
+| Поле | Тип | Намена |
+|---|---|---|
+| `id` | uuid | уникатен id на пораката; AMQP `messageId`; клуч за идемпотентност (`processed_message`) |
+| `type` | string | еден од девет routing key; го одредува обликот на `payload` |
+| `version` | цел број >= 1 | верзија на шемата на `payload` (досега само `1`) |
+| `occurredAt` | ISO-8601 со офсет | кога промената на состојбата се случила |
+| `correlationId` | uuid | ја врзува целата saga/барање; доаѓа од `x-correlation-id` на оригиналното HTTP барање |
+| `tenantId` | string | `providerId` за tenant настани; **празен string `""` за настани без tenant** (`account.onboarded`) |
+| `payload` | објект | според `type` (6.3) |
+
+**Правило за `tenantId`.** Потрошувачот го извршува handler-от во `TenantTx` со `tenantId` (за RLS). Корисникот што
+завршува onboarding нема давател, па `account.onboarded` носи `tenantId = ""`, а потрошувачот за празен `tenantId`
+користи обична трансакција. Шемата го наметнува ова во двете насоки: `account.onboarded` мора да има `""`, а сите
+останати мора да имаат непразен `providerId`.
+
+#### Валидација при објавување и консумирање
+
+`@rd/contracts` нуди четири функции: `makeEvent` (гради и веднаш валидира настан: пополнува `id`, `occurredAt`,
+`version`), `parseEnvelope` (само envelope-от, за потрошувачот да рутира по `type` и да ги игнорира типовите без
+handler), `parseEvent` (цел настан) и `isEventType`. Грешките се `InvalidEventError` со причина `INVALID_ENVELOPE`,
+`UNKNOWN_TYPE`, `UNSUPPORTED_VERSION` или `INVALID_PAYLOAD`. Невалиден настан никогаш не се објавува, а невалиден
+примен настан оди директно во DLQ (6.2).
+
+#### Пример за секој настан (цел envelope)
+
+`account.onboarded`:
+
 ```json
 {
-  "id": "0b7e6c1e-5b0a-4f6e-9c43-2f3a9f1d7a10",
-  "type": "reservation.held",
+  "id": "5b7f3c2e-0d1a-4c55-9a52-0c8a1c3f6a01",
+  "type": "account.onboarded",
   "version": 1,
-  "occurredAt": "2026-12-10T10:15:00Z",
-  "correlationId": "7d2f4c9a-1c1e-4a0b-8a5b-6f5d2e9b3c11",
-  "tenantId": "usr_provider_123",
-  "payload": { }
+  "occurredAt": "2026-12-10T09:00:00.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "",
+  "payload": {"userId": "usr_123", "role": "PROVIDER", "name": "Ana Salon", "email": "ana@example.com"}
 }
 ```
 
-| Поле | Намена |
-|---|---|
-| `id` | уникатен id на пораката; клуч за идемпотентност (`processed_message`) |
-| `type` | routing key |
-| `version` | верзија на шемата на `payload` |
-| `occurredAt` | кога настанот се случил (ISO-8601) |
-| `correlationId` | ја врзува целата saga/барање |
-| `tenantId` | `providerId`; се користи за RLS при обработка кај потрошувачот |
-
-#### Пример на `payload` по настан
-
-(Секој пример е само `payload`; околу него стои горниот envelope.)
-
 `reservation.held`:
+
 ```json
-{ "reservationId": "r-1", "providerId": "p-1", "consumerId": "c-1", "amount": "1500.00", "currency": "MKD",
-  "feeId": "f-1", "feeAmount": "0.00", "startAt": "2026-12-12T09:00:00Z", "expiresAt": "2026-12-10T10:30:00Z" }
+{
+  "id": "7c1d9b3e-6f1a-4a77-b1d4-2f0b9d2e5c02",
+  "type": "reservation.held",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:00:01.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "providerId": "prov_1",
+    "consumerId": "cons_1",
+    "amount": "1500.00",
+    "currency": "MKD",
+    "feeId": "f1e2d3c4-b5a6-4978-8a9b-0c1d2e3f4a5b",
+    "feeAmount": "0.00",
+    "startAt": "2026-12-12T10:00:00.000Z",
+    "expiresAt": "2026-12-10T09:15:01.000Z"
+  }
+}
 ```
+
 `reservation.confirmed`:
+
 ```json
-{ "reservationId": "r-1", "providerId": "p-1", "consumerId": "c-1",
-  "startAt": "2026-12-12T09:00:00Z", "endAt": "2026-12-12T09:45:00Z", "paymentMode": "PAY_UPFRONT" }
+{
+  "id": "8d2e0c4f-7a2b-4b88-a2e5-3a1c0e3f6d03",
+  "type": "reservation.confirmed",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:02:00.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "providerId": "prov_1",
+    "consumerId": "cons_1",
+    "startAt": "2026-12-12T10:00:00.000Z",
+    "endAt": "2026-12-12T11:00:00.000Z",
+    "paymentMode": "PAY_UPFRONT"
+  }
+}
 ```
+
 `reservation.expired`:
+
 ```json
-{ "reservationId": "r-1", "providerId": "p-1" }
+{
+  "id": "9e3f1d5a-8b3c-4c99-93f6-4b2d1f4a7e04",
+  "type": "reservation.expired",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:15:02.000Z",
+  "correlationId": "1f3b7b5d-4b54-4a1f-9e68-2e7c5d9bac21",
+  "tenantId": "prov_1",
+  "payload": {"reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01", "providerId": "prov_1"}
+}
 ```
+
 `reservation.cancelled`:
+
 ```json
-{ "reservationId": "r-1", "providerId": "p-1", "consumerId": "c-1", "cancelledBy": "CONSUMER", "paymentMode": "PAY_UPFRONT" }
+{
+  "id": "ae4a2e6b-9c4d-4daa-a4a7-5c3e2a5b8f05",
+  "type": "reservation.cancelled",
+  "version": 1,
+  "occurredAt": "2026-12-11T08:00:00.000Z",
+  "correlationId": "2a4c8c6e-5c65-4b20-8f79-3f8d6eacbd32",
+  "tenantId": "prov_1",
+  "payload": {
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "providerId": "prov_1",
+    "consumerId": "cons_1",
+    "cancelledBy": "CONSUMER",
+    "paymentMode": "PAY_UPFRONT"
+  }
+}
 ```
+
 `payment.succeeded`:
+
 ```json
-{ "paymentId": "pay-1", "reservationId": "r-1", "amount": "1500.00", "currency": "MKD" }
+{
+  "id": "bf5b3f7c-ad5e-4ebb-95b8-6d4f3b6c9a06",
+  "type": "payment.succeeded",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:05:00.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "paymentId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "amount": "1500.00",
+    "currency": "MKD"
+  }
+}
 ```
+
 `payment.failed`:
+
 ```json
-{ "paymentId": "pay-1", "reservationId": "r-1", "reason": "DECLINED" }
+{
+  "id": "c06c4a8d-be6f-4fcc-a6c9-7e5a4c7dab07",
+  "type": "payment.failed",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:05:00.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "paymentId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "reason": "DECLINED"
+  }
+}
 ```
+
 `payment.refund_requested`:
+
 ```json
-{ "reservationId": "r-1", "paymentId": "pay-1", "reason": "LATE_PAYMENT" }
+{
+  "id": "d17d5b9e-cf70-40dd-b7da-8f6b5d8ebc08",
+  "type": "payment.refund_requested",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:16:00.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "paymentId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+    "reason": "LATE_PAYMENT"
+  }
+}
 ```
+
 `payment.refunded`:
+
 ```json
-{ "paymentId": "pay-1", "reservationId": "r-1", "amount": "1500.00", "currency": "MKD", "reason": "CANCELLED" }
-```
-`account.onboarded`:
-```json
-{ "userId": "u-1", "role": "PROVIDER", "name": "Ана Петрова", "email": "ana@example.com" }
+{
+  "id": "e28e6caf-d081-41ee-88eb-9a7c6e9fcd09",
+  "type": "payment.refunded",
+  "version": 1,
+  "occurredAt": "2026-12-10T09:16:01.000Z",
+  "correlationId": "0e2a6a4c-3a43-4f0e-8d57-1d6b4c8a9b10",
+  "tenantId": "prov_1",
+  "payload": {
+    "paymentId": "c1d2e3f4-a5b6-4c7d-8e9f-0a1b2c3d4e5f",
+    "reservationId": "a3f6c0de-1b2c-4d3e-8f40-5a6b7c8d9e01",
+    "amount": "1500.00",
+    "currency": "MKD",
+    "reason": "LATE_PAYMENT"
+  }
+}
 ```
 
 #### Зошто два формата
@@ -961,7 +1487,8 @@ flowchart LR
 #### Верзионирање
 
 - Настани: поле `version` во envelope-от. Некомпатибилна промена = нов `version` (потрошувачот паралелно
-  поддржува стара и нова). Додавање опционално поле не бара нова верзија.
+  поддржува стара и нова; денес `parseEvent` одбива сè освен `1` со `UNSUPPORTED_VERSION`). Додавање опционално поле
+  не бара нова верзија.
 - gRPC: правило **само додавање**: нови полиња со нови броеви, нови RPC и пораки; никогаш преименување,
   преброување или бришење.
 - Контрактите се замрзнуваат по D2; промената оди како барање кон заедничките пакети.
@@ -1023,8 +1550,11 @@ sequenceDiagram
   MQ-)PY: reservation.held
   Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount)
   C->>GW: GET /api/reservations/:id/payment
-  GW->>PY: GetPaymentForReservation
-  PY-->>C: checkout_url
+  GW->>RS: GetReservation(id)
+  RS-->>GW: Reservation (provider_id, проверена сопственост)
+  GW->>PY: GetPaymentForReservation (x-tenant-id = provider_id)
+  PY-->>GW: Payment (checkout_url)
+  GW-->>C: 200 checkout_url
   C->>MP: отвора checkout, клик Pay
   MP->>PY: POST /webhooks/mockpay (HMAC)
   Note over PY: Една трансакција: payment SUCCEEDED,<br/>ledger SUCCEEDED, outbox payment.succeeded
@@ -1036,9 +1566,13 @@ sequenceDiagram
 
 Белешки:
 1. Клиентот го добива одговорот по **локалната** трансакција; не чека на плаќање (евентуална конзистентност).
-2. Ако настанот `reservation.held` уште не е обработен, плаќање сè уште нема; UI покажува „подготовка на плаќање“ и
-   повторно прашува.
-3. Додека е `PENDING`, UI го опрашува статусот на ~2 s.
+2. Рутата за плаќање има два повика: `GetReservation` ја проверува сопственоста и го дава `provider_id` за RLS на
+   `payment` (4.1).
+3. Ако настанот `reservation.held` уште не е обработен, плаќање сè уште нема: `payment` враќа `NOT_FOUND`, а
+   `gateway` `404 PAYMENT_NOT_READY`; UI покажува „подготовка на плаќање“ и повторно прашува.
+4. Додека е `PENDING`, UI го опрашува статусот на ~2 s.
+5. Провизијата е snapshot: `feeAmount` патува во `reservation.held`, па `payment` го запишува во
+   `ledger.platform_fee` (`service_cost = amount - platform_fee`; провизијата е по подразбирање `0.00`).
 
 ### 7.4 Плаќањето не успее
 
@@ -1078,20 +1612,52 @@ sequenceDiagram
   Note over PY: payment PENDING → CANCELLED (checkout се затвора)
 ```
 
-Терминот е слободен веднаш: exclusion constraint важи само за `PENDING` и `CONFIRMED`.
+Терминот е слободен веднаш: exclusion constraint важи само за `PENDING` и `CONFIRMED`. Настанот `reservation.expired`
+се објавува и за `PENDING` задржување што никогаш не требало плаќање (на пр. `FREE` со `auto_confirm = false`); тогаш
+`payment` нема ред и само запишува `reservation_closure` (безопасно, 8.5).
 
 ### 7.6 Задоцнето плаќање: враќање на пари
 
-Клиентот плаќа во последен момент, а успешното плаќање се обработува откако резервацијата е `EXPIRED`.
+Клиентот плаќа во последен момент, а успешното плаќање стигнува откако задржувањето истекло. Постојат **два пата**,
+зависно од тоа кој настан `payment` го обработува прв. И двата завршуваат со `payment.refunded` (`LATE_PAYMENT`):
+парите никогаш не остануваат кај платформата.
+
+**Пат 1: `reservation.expired` е обработен први** (вообичаен после нормално истекување). `payment` е веќе
+`CANCELLED`, па задоцнетиот потпишан webhook не може да го води редот во `SUCCEEDED` (преминот
+`CANCELLED → SUCCEEDED` не е дозволен). Наместо тоа `payment` ја запишува вистината во ledger: ред `SUCCEEDED` и
+веднаш ред `REFUNDED`, и објавува `payment.refunded`. Настанот `payment.succeeded` **не** се објавува, па
+`reservation` воопшто не учествува.
+
+```mermaid
+%% name: saga-late-payment-closed
+sequenceDiagram
+  autonumber
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  participant MP as MockPay
+  RS-)MQ: reservation.expired
+  MQ-)PY: reservation.expired
+  Note over PY: payment PENDING → CANCELLED (checkout затворен)
+  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  PY-)MQ: payment.refunded
+```
+
+**Пат 2: webhook-от е обработен прв.** `payment` станува `SUCCEEDED` и објавува `payment.succeeded`; `reservation` е
+веќе `EXPIRED`, не менува статус и бара враќање со `payment.refund_requested`.
 
 ```mermaid
 %% name: saga-late-payment
 sequenceDiagram
   autonumber
+  participant MP as MockPay
   participant PY as payment
   participant MQ as RabbitMQ
   participant RS as reservation
   Note over RS: резервација EXPIRED
+  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  Note over PY: payment PENDING → SUCCEEDED, ledger SUCCEEDED,<br/>outbox payment.succeeded
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: статусот е EXPIRED, нема промена,<br/>outbox payment.refund_requested (LATE_PAYMENT)
@@ -1101,11 +1667,17 @@ sequenceDiagram
   PY-)MQ: payment.refunded
 ```
 
-Постои и втор пат: ако `reservation.expired` веќе го затворил checkout-от (`payment` = `CANCELLED`), а webhook со
-успешна уплата сепак пристигне, `payment` сам ги запишува ledger редовите `SUCCEEDED` и веднаш `REFUNDED` и
-објавува `payment.refunded` (`LATE_PAYMENT`), бидејќи `CANCELLED → SUCCEEDED` не е дозволен премин. Овој пат нема
-`payment.succeeded`, па не поминува низ `reservation`. Двата пата се дел од планот; нивната поделба е означена како
-отворено прашање (Plan issues во handoff на D1a).
+| | Пат 1 | Пат 2 |
+|---|---|---|
+| Услов | `reservation.expired` стигнал во `payment` пред webhook-от | webhook-от обработен пред `reservation.expired` |
+| `payment.succeeded` | не се објавува | се објавува |
+| `payment.refund_requested` | не се објавува | се објавува (од `reservation`) |
+| Ledger (по `PENDING` од `reservation.held`) | `SUCCEEDED`, `REFUNDED` | `SUCCEEDED`, `REFUNDED` |
+| Крајен статус на `payment` | `CANCELLED` (ledger ја кажува вистината) | `REFUNDED` |
+| Крајен настан | `payment.refunded` (`LATE_PAYMENT`) | `payment.refunded` (`LATE_PAYMENT`) |
+
+Ако при Пат 2 `reservation.expired` стигне во `payment` откако платбата веќе е `SUCCEEDED`, `payment` не прави
+ништо: враќањето го иницира `reservation` со `payment.refund_requested`.
 
 ### 7.7 Откажување на платена резервација: враќање на пари
 
@@ -1230,6 +1802,7 @@ stateDiagram-v2
 %% name: state-payment
 stateDiagram-v2
   [*] --> PENDING: reservation.held
+  [*] --> CANCELLED: reservation.held кога reservation_closure веќе постои
   PENDING --> SUCCEEDED: webhook succeeded
   PENDING --> FAILED: webhook failed
   PENDING --> CANCELLED: reservation.expired или reservation.cancelled
@@ -1246,9 +1819,10 @@ stateDiagram-v2
 | Среќна патека | `CONFIRMED`, ledger `SUCCEEDED` | saga, outbox |
 | Плаќањето пропадна | `CANCELLED`, термин слободен | `payment.failed` |
 | Не се плати | `EXPIRED`, `payment` `CANCELLED` | sweeper, `reservation.expired` |
-| Задоцнето плаќање | `REFUNDED` | `payment.refund_requested` |
+| Задоцнето плаќање (двата пата, 7.6) | пари вратени, `payment.refunded` (`LATE_PAYMENT`) | `payment.refund_requested` или ledger `SUCCEEDED` + `REFUNDED` |
 | Откажување на платена | `REFUNDED` | `reservation.cancelled` |
 | Дупликат порака | еден ефект | `processed_message` |
+| Настан стигнува пред својот претходник | `payment` `CANCELLED` без checkout | `reservation_closure` (8.5) |
 | `payment` е паднат | продолжува по рестарт | durable queue |
 | `catalog` е паднат | 503 за ~2 s, ништо не е запишано | deadline, `UPSTREAM_UNAVAILABLE` |
 | 10 истовремени за ист термин | 1 x `201`, 9 x `409` | exclusion constraint |
@@ -1295,18 +1869,20 @@ sequenceDiagram
 Табела `processed_message(message_id, type, processed_at)`. Потрошувачот во **една** трансакција:
 1. `INSERT INTO processed_message ... ON CONFLICT DO NOTHING`;
 2. ако се вметнал 0 редови → дупликат → `ack` без ефект;
-3. инаку го извршува handler-от (во истата трансакција, преку `TenantTx` со `tenantId` од envelope-от), прави
-   commit, па `ack`.
+3. инаку го извршува handler-от (во истата трансакција, преку `TenantTx` со `tenantId` од envelope-от; за
+   `tenantId = ""` обична трансакција), прави commit, па `ack`.
 
 Ако handler-от падне, целата трансакција (вклучувајќи го записот во `processed_message`) се враќа назад, па
 повторниот обид не се смета за дупликат.
 
 ### 8.3 Retry и DLQ
 
-Грешка во handler-от: пораката се објавува во retry опашка со растечка пауза (1, 5, 25 s), `x-attempt` се зголемува;
-по последниот дозволен обид се прави `nack(requeue=false)` и пораката завршува во `<svc>.events.dlq`. Невалиден
-envelope оди директно во DLQ. Во логот останува `correlationId`. Подоцна (D7a) скрипта овозможува преглед и повторно
-пуштање (`replay`) на мртвите пораки.
+Грешка во handler-от: потрошувачот ја објавува пораката во retry опашка со растечка пауза (1, 5, 25 s) и
+`x-attempt` зголемен за еден, па го потврдува (`ack`) оригиналот. Вкупно има **4 доставувања** (прва достава плус 3
+повторни обиди); при четвртата неуспешна достава се прави `nack(requeue=false)` и пораката завршува во
+`<svc>.events.dlq`. Невалиден envelope или payload оди директно во DLQ без повторни обиди. Во логот останува
+`correlationId`. Подоцна (D7a) скрипта `scripts/dlq.sh` овозможува преглед и повторно пуштање (`replay`) на мртвите
+пораки преку management API. Точни временски вредности и табела: 6.2.
 
 ### 8.4 Гаранции
 
@@ -1320,19 +1896,41 @@ envelope оди директно во DLQ. Во логот останува `cor
 
 ### 8.5 Редослед на пораки
 
-Брокерот не гарантира редослед меѓу различни опашки, ниту по retry. Затоа handler-ите се пишуваат да
-**толерираат неподреденост**:
+Брокерот не гарантира редослед меѓу различни опашки, ниту по retry (порака што се враќа по пауза поминува зад
+подоцнежните). Затоа секој handler мора да е точен за кој било редослед на настаните на една резервација:
 
 | Ситуација | Однесување |
 |---|---|
-| `payment.succeeded` по `reservation.expired` | `reservation` не менува статус, објавува `payment.refund_requested` |
+| `payment.succeeded` по `reservation.expired` или `reservation.cancelled` | `reservation` не менува статус, објавува `payment.refund_requested` |
 | `payment.succeeded` кога веќе е `CONFIRMED` | без ефект (no-op) |
 | `payment.failed` кога не е `PENDING` | без ефект |
-| `reservation.expired` или `reservation.cancelled` стигне во `payment` пред `reservation.held` | отворено прашање: планот не дефинира; види Plan issues |
+| `reservation.expired` или `reservation.cancelled` стигне во `payment` пред `reservation.held` (редот во `payment` не постои) | `payment` запишува ред во `reservation_closure` |
+| `reservation.held` кога постои `reservation_closure` за таа резервација | `payment` се создава директно како `CANCELLED`, без checkout |
+| `reservation.held` двапати | без ефект (`reservation_id` е unique, плус `processed_message`) |
+| `reservation.expired` за задржување што никогаш не требало плаќање | само ред во `reservation_closure` (безопасно) |
+| `reservation.expired` кога `payment` е веќе `SUCCEEDED` | `payment` не прави ништо; `reservation` ќе испрати `payment.refund_requested` |
 | `reservation.cancelled` за неплатена `PENDING` | `payment` `PENDING → CANCELLED` |
+| задоцнет webhook врз `CANCELLED` `payment` | ledger `SUCCEEDED` + `REFUNDED`, `payment.refunded` (7.6, Пат 1) |
+
+```mermaid
+%% name: saga-out-of-order
+sequenceDiagram
+  autonumber
+  participant RS as reservation
+  participant MQ as RabbitMQ
+  participant PY as payment
+  RS-)MQ: reservation.held
+  RS-)MQ: reservation.expired
+  Note over MQ,PY: обработката на held падна и е во retry (пауза 1 s),<br/>expired стигнува прв
+  MQ-)PY: reservation.expired
+  Note over PY: нема payment ред → INSERT reservation_closure (EXPIRED)
+  MQ-)PY: reservation.held (по retry)
+  Note over PY: closure постои → payment се создава како CANCELLED,<br/>без checkout
+  Note over PY: GetPaymentForReservation враќа CANCELLED плаќање
+```
 
 Ова е изводливо затоа што секоја промена на статус е атомарен `UPDATE ... WHERE status = <очекуван>`, а тригерите во
-базата остануваат последна линија на одбрана.
+базата остануваат последна линија на одбрана (премин што не е во дијаграмот на состојби, 7.10, се одбива).
 
 ---
 
@@ -1460,7 +2058,7 @@ flowchart TB
 ```
 
 - **Профили.** Инфраструктурата (`postgres`, `rabbitmq`) се стартува сама (`pnpm infra:up`); сервисите се под
-  профил `app` (`pnpm stack:up`). Така програмер работи на еден сервис со `pnpm dev`, а останатото е во Compose.
+  профил `app` (`docker compose --profile app up`; кратка команда `pnpm stack:up` се додава во D6b). Така програмер работи на еден сервис со `pnpm dev`, а останатото е во Compose.
 - **Миграции.** Секој сервис има еднократен `<svc>-migrate` контејнер (`restart: "no"`) со `<svc>_owner` улогата;
   сервисот чека `service_completed_successfully`.
 - **Редослед на стартување:** инфраструктура → миграции → `catalog` → `auth`, `reservation`, `payment` → `gateway` →
@@ -1501,7 +2099,20 @@ flowchart TB
   за повторно читање. Topic exchange природно ги рутира настаните според routing key; DLX и TTL дават retry/DLQ без
   дополнителен код; management UI е одличен за демо. Kafka е посилен за огромен проток и повторно читање (replay), но
   бара поголема инфраструктура и ги усложнува retry/DLQ по порака; за ~10 настани и мал обем е прекумерен.
-  Споредбата ќе се прошири во финалниот документ (Kafka како идна работа).
+
+| Својство | RabbitMQ (избрано) | Apache Kafka |
+|---|---|---|
+| Модел | брокер на пораки: exchange → queue → потрошувач, порака се брише по `ack` | распределен лог: пораките остануваат, потрошувачот чита по offset |
+| Рутирање | topic exchange + binding по routing key (природно за 9 типа настани) | теми и партиции; рутирање по тип е на потрошувачот |
+| Retry и DLQ по порака | вградено: TTL + dead-letter exchange, без дополнителен код | нема вградено; се гради сопствена тема за retry/DLQ |
+| Повторно читање (replay) | не е цел (има рачен `replay` од DLQ, D7a) | основна карактеристика |
+| Проток | илјадници пораки во секунда, доволно | милиони пораки во секунда |
+| Операции | една контејнер слика, management UI на :15672 | кластер (брокери, ZooKeeper/KRaft), потешко за демо |
+| Редослед | по опашка, не по барање | гарантиран во партиција |
+
+За ~10 типа настани и мал обем, предноста на Kafka (проток, replay) не се користи, а нејзината цена (кластер,
+сопствен retry/DLQ) е реална. Kafka е запишана како идна работа ако системот порасне до аналитика врз историја на
+настани.
 
 #### PostgreSQL
 
@@ -1541,14 +2152,122 @@ flowchart TB
 
 ### 12.3 Инсталација
 
-Овој дел го пополнува D1b со вистински докази.
+Готовите решенија што системот ги бара како инфраструктура (PostgreSQL и RabbitMQ) се инсталирани и работат преку
+Docker Compose (`infra/docker-compose.yml`, проект `rd`). Стартување:
 
-> TODO D1b: screenshot — RabbitMQ management UI (`http://localhost:15672`, корисник `rd`, лозинка `rd`; табовите
-> Exchanges и Queues).
->
-> TODO D1b: излез од `docker compose -f infra/docker-compose.yml ps` (постгрес и rabbitmq со статус `healthy`).
->
-> TODO D1b: листинг на exchanges/queues од management API.
+```bash
+pnpm infra:up      # = docker compose -f infra/docker-compose.yml up -d --wait postgres rabbitmq
+pnpm infra:ps      # = docker compose -f infra/docker-compose.yml ps
+```
+
+Податоците подолу се снимени од живата инсталација на 2026-11-09 (само читање: `docker compose ps`, management API
+на RabbitMQ и прашалници кон PostgreSQL).
+
+| Решение | Верзија / слика | Каде е докажано |
+|---|---|---|
+| Docker Engine / Compose | 29.5.3 / v5.1.4 | излез од `docker compose ps` подолу |
+| PostgreSQL | 16.15 (`postgres:16-alpine`), порта 5433 на хост | `select version()`, листа на бази и улоги подолу |
+| RabbitMQ | 4.4.0, Erlang 29.1.2 (`rabbitmq:4-management-alpine`), AMQP 5672, UI 15672 | management API листинг подолу, слики на екран |
+| gRPC | `@grpc/grpc-js` 1.14, `@grpc/proto-loader` 0.8, `ts-proto` 2.18 (преку `@bufbuild/buf`) | `packages/proto`, `pnpm --filter @rd/proto build` |
+| AMQP клиент | `amqplib` 2.2, `amqp-connection-manager` 5 | `packages/service-kit` |
+| Better Auth | се инсталира со сервисот `auth` (D3a) | `apps/auth` |
+
+#### Состојба на контејнерите
+
+```text
+$ docker compose -f infra/docker-compose.yml ps
+NAME            IMAGE                          COMMAND                  SERVICE    CREATED       STATUS                 PORTS
+rd-postgres-1   postgres:16-alpine             "docker-entrypoint.s…"   postgres   3 hours ago   Up 3 hours (healthy)   0.0.0.0:5433->5432/tcp, [::]:5433->5432/tcp
+rd-rabbitmq-1   rabbitmq:4-management-alpine   "docker-entrypoint.s…"   rabbitmq   3 hours ago   Up 3 hours (healthy)   4369/tcp, 5671/tcp, 0.0.0.0:5672->5672/tcp, [::]:5672->5672/tcp, 15671/tcp, 15691-15692/tcp, 25672/tcp, 0.0.0.0:15672->15672/tcp, [::]:15672->15672/tcp
+```
+
+И двата контејнера се `healthy` (health check: `pg_isready`, односно `rabbitmq-diagnostics -q ping`).
+
+#### Топологија на RabbitMQ (management API)
+
+Листинг добиен со `curl -u rd:rd http://127.0.0.1:15672/api/exchanges/%2F`, `.../api/queues/%2F` и
+`.../api/exchanges/%2F/reservation.events/bindings/source` (прикажани се само релевантните колони). Одговара на
+`infra/rabbitmq/definitions.json` и на 6.2: 3 exchanges, 12 опашки, 7 binding-и од `reservation.events` (плус 8
+службени), сите `durable`, сите празни (`messages=0`).
+
+```text
+--- exchanges
+reservation.events         topic  durable=true
+reservation.events.dlx     topic  durable=true
+reservation.events.retry   topic  durable=true
+--- queues
+catalog.events              durable=true  messages=0 dlx='reservation.events.dlx' dl-key=catalog.dead
+catalog.events.dlq          durable=true  messages=0 dlx='-' dl-key=-
+catalog.events.retry        durable=true  messages=0 dlx='' dl-key=catalog.events
+notification.events         durable=true  messages=0 dlx='reservation.events.dlx' dl-key=notification.dead
+notification.events.dlq     durable=true  messages=0 dlx='-' dl-key=-
+notification.events.retry   durable=true  messages=0 dlx='' dl-key=notification.events
+payment.events              durable=true  messages=0 dlx='reservation.events.dlx' dl-key=payment.dead
+payment.events.dlq          durable=true  messages=0 dlx='-' dl-key=-
+payment.events.retry        durable=true  messages=0 dlx='' dl-key=payment.events
+reservation.events          durable=true  messages=0 dlx='reservation.events.dlx' dl-key=reservation.dead
+reservation.events.dlq      durable=true  messages=0 dlx='-' dl-key=-
+reservation.events.retry    durable=true  messages=0 dlx='' dl-key=reservation.events
+--- bindings
+reservation.events --[#]--> notification.events
+reservation.events --[payment.refund_requested]--> payment.events
+reservation.events --[reservation.cancelled]--> payment.events
+reservation.events --[reservation.expired]--> payment.events
+reservation.events --[reservation.held]--> payment.events
+reservation.events --[payment.failed]--> reservation.events
+reservation.events --[payment.succeeded]--> reservation.events
+```
+
+#### База по сервис (PostgreSQL)
+
+```text
+$ docker exec rd-postgres-1 psql -U postgres -At -c "select string_agg(datname, ', ' order by datname) from pg_database where datname like '%_db' or datname like '%_test'"
+auth_db, auth_test, catalog_db, catalog_test, notification_db, notification_test, payment_db, payment_test, reservation_db, reservation_test
+
+$ docker exec rd-postgres-1 psql -U postgres -At -c "select rolname||' super='||rolsuper||' bypassrls='||rolbypassrls from pg_roles where rolname like '%_app' or rolname like '%_owner' order by 1"
+auth_app super=false bypassrls=false
+auth_owner super=false bypassrls=false
+catalog_app super=false bypassrls=false
+catalog_owner super=false bypassrls=false
+notification_app super=false bypassrls=false
+notification_owner super=false bypassrls=false
+payment_app super=false bypassrls=false
+payment_owner super=false bypassrls=false
+pg_database_owner super=false bypassrls=false
+reservation_app super=false bypassrls=false
+reservation_owner super=false bypassrls=false
+```
+
+Десет бази (`<svc>_db` и `<svc>_test` за пет сервиса) и десет улоги; ниту една нема `SUPERUSER` или `BYPASSRLS`
+(`pg_database_owner` е вградена улога на PostgreSQL).
+
+#### Слики на екран (ги прикачува студентот)
+
+> **За студентот:** четирите слики подолу не можат да се генерираат автоматски. Снимете ги на работна состојба
+> (`pnpm infra:up`) и ставете ги како PNG во `docs/architecture/diagrams/` со наведените имиња. Додека ги нема,
+> линковите се прекинати.
+
+1. **RabbitMQ, Exchanges.** Отворете `http://localhost:15672`, најава `rd` / `rd`, таб **Exchanges**. Треба да се
+   гледаат `reservation.events`, `reservation.events.dlx` и `reservation.events.retry` (тип `topic`, `D`). Име:
+   `rabbitmq-ui.png`.
+
+   ![RabbitMQ UI: Exchanges](diagrams/rabbitmq-ui.png)
+
+2. **RabbitMQ, Queues.** Исто место, таб **Queues**. Треба да се гледаат 12 опашки (`catalog`, `reservation`,
+   `payment`, `notification`, секоја со `.events`, `.events.retry`, `.events.dlq`). Име: `rabbitmq-ui-queues.png`.
+
+   ![RabbitMQ UI: Queues](diagrams/rabbitmq-ui-queues.png)
+
+3. **RabbitMQ, binding-и.** Таб **Exchanges**, кликнете на `reservation.events`, проширете **Bindings**. Треба да се
+   гледаат опашките `reservation.events`, `payment.events`, `notification.events` со routing key-евите од 6.2. Име:
+   `rabbitmq-ui-bindings.png`.
+
+   ![RabbitMQ UI: Bindings](diagrams/rabbitmq-ui-bindings.png)
+
+4. **Docker Compose.** Во терминал, од коренот на репозиториумот: `docker compose -f infra/docker-compose.yml ps`;
+   снимете го излезот со двата `healthy` контејнера. Име: `docker-compose-ps.png`.
+
+   ![docker compose ps](diagrams/docker-compose-ps.png)
 
 ---
 
@@ -1565,11 +2284,13 @@ flowchart TB
 | RabbitMQ е паднат | релејот не може да објави | податоците и outbox редовите се запишани; настаните се објавуваат по повторно поврзување (`amqp-connection-manager`) |
 | DB на сервис е паднат | сервисот не може да чита/пишува | `/health` пријавува проблем; барањата до него → 503; другите сервиси не се засегнати |
 | Дупликат порака | втор пристиг на ист `id` | `processed_message` → `ack` без ефект |
-| Отровна порака | handler секогаш фрла | retry со пауза, па `<svc>.events.dlq`; ручен преглед/replay |
+| Отровна порака | handler секогаш фрла | 4 доставувања (паузи 1, 5, 25 s), па `<svc>.events.dlq`; ручен преглед/replay |
 | Невалиден envelope | не поминува zod | директно во DLQ, без retry |
 | Сервис падне по commit, пред `ack` | пораката се враќа во опашката | повторно доставување → дупликат → игнорирање |
 | Webhook дупликат | ист `eventId` | `webhook_event` → 200 без ефект |
 | Лажен webhook | погрешен потпис | 401 |
+| Webhook за веќе затворено (`CANCELLED`) плаќање | клиентот платил во последен момент | ledger `SUCCEEDED` + `REFUNDED`, `payment.refunded` (`LATE_PAYMENT`), 7.6 |
+| Настан пристигне пред својот претходник | на пр. `reservation.expired` пред `reservation.held` | `reservation_closure`; плаќањето се создава како `CANCELLED`, 8.5 |
 | Двајца истовремено за ист термин | обата пробуваат `INSERT` | exclusion constraint: еден успех, друг `409` |
 
 Принцип: **никогаш не се губи запишан факт** (outbox, durable, persistent) и **никогаш не се применува ефект двапати**
@@ -1594,7 +2315,7 @@ flowchart TB
 | D5 | `reservation` | D2 | 3 |
 | D6a | `payment` + MockPay | D2 | 3 |
 | D6b | Интеграција, целосен Compose, smoke, Playwright, Pay UI | D3a, D3b, D4, D5, D6a | 4 |
-| D1b | Финален документ (усогласен со код) | D1a, D2 | 4 |
+| D1b | Финален документ (усогласен со контрактите) | D1a, D2 | 3 |
 | D7a | DLQ алатки, refund при откажување, реплики + sweeper lock | D6b | 5 |
 | D7b | `notification` + скрипти за демонстрација на откази | D6b | 5 |
 | D8 | Мерење JSON/Protobuf, финален документ, презентација | D7a, D7b, D1b | 6 |
@@ -1604,7 +2325,7 @@ flowchart TB
 | Курсна фаза | Што се оценува | Рок | Проектни фази |
 |---|---|---|---|
 | 1. Пријава на тема | кратко описание со скица | пред првата колоквиумска недела | P1 (поднесено) |
-| 2. Архитектура | овој документ + инсталирани готови решенија | околу крај на ноември | бран 1 + D1b; D0 за инсталација |
+| 2. Архитектура | овој документ + инсталирани готови решенија | околу крај на ноември | D0 (инсталација) + D1a + D1b (бран 3, веднаш по D2); означено со таг `v0.1-architecture` |
 | 3. Започната имплементација | дел од клучните функции работат | средина на декември | крај на бран 4 (D6b) |
 | 4. Финална презентација | целиот проект | крај на декември / втора колоквиумска недела / испитна сесија | бранови 5 и 6 |
 
@@ -1631,7 +2352,9 @@ flowchart TB
 | Мала неконзистентност помеѓу читање на правила и трансакција | резервација може да користи малку застарени правила | snapshot-от ја чува вистинската цена; прифатено (9.5) |
 | Обем на проектот (индивидуален) | ризик од недовршување | независни фази, бранови и правило за кратење (14) |
 | Тешко дебагирање низ сервиси | долги истраги | `correlationId` во секој лог, настан и повик од првиот ден |
-| Отворени прашања од планот | видете Plan issues во handoff на D1a | се решаваат во D1b / од имплементациските фази |
+| ER дијаграмите и табелите се изведени од плановите, не од готови Prisma шеми | можни мали разлики во имиња на колони | сервисите се градат паралелно со документот; D8 ги проверува против конечните шеми |
+| Враќање на пари при откажување на платена резервација не е во прв ред | до D7a `payment` ги затвора само `PENDING` плаќањата | D7a; задоцнетото плаќање (7.6) веќе се враќа |
+| Две патеки на задоцнето плаќање | различен краен статус на `payment` (`CANCELLED` наспроти `REFUNDED`) | ledger е извор на вистината; двата завршуваат со `payment.refunded` |
 | Само една валута на резервација, без конверзија | мешани валути → `MIXED_CURRENCY` | правило на домен од монолитот |
 | Нема делумни враќања | давател откажува = целосен refund | поедноставување |
 
@@ -1670,6 +2393,15 @@ flowchart TB
 | **Tenant** | Изолирана единица на податоци; тука Provider |
 | **Correlation id** | Id што ги врзува сите повици, настани и логови од едно барање |
 | **Deadline** | Максимално време за gRPC повик (2 s) |
+| **Envelope** | Заедничка обвивка на сите настани (`id`, `type`, `version`, `occurredAt`, `correlationId`, `tenantId`, `payload`) |
+| **Потрошувач (на пораки)** | Сервис што чита опашка од брокерот (`consumer`); не го мешајте со `Consumer` (клиент, улога на корисник) |
+| **Onboarding** | Прв избор на улога на нова сметка (Давател или Клиент); за Давател вклучува мини-saga `auth` → `catalog` |
+| **Prefetch** | Колку пораки брокерот смее да испрати на потрошувачот пред да добие `ack` (10) |
+| **`reservation_closure`** | Табела во `payment` што памти дека резервација е `EXPIRED`/`CANCELLED` кога настанот стигнал пред плаќањето |
+| **Задоцнето плаќање** | Успешна уплата што стигнува откако резервацијата истекла или се откажала; завршува со враќање на пари |
+| **Граница на доверба** | Местото до кое се проверува идентитетот (`gateway`); внатре се верува на метаподатоците |
+| **Webhook** | HTTP повик од платежниот провајдер (MockPay) до `payment` со исходот на плаќањето |
+| **Read model** | Локална копија на туѓи податоци, полнета од настани (идна опција за `reservation`) |
 | **HMAC** | Криптографски потпис врз порака со заедничка тајна (webhook) |
 | **MockPay** | Симулиран платежен провајдер внатре во `payment` |
 | **Sweeper** | Периодична задача во `reservation` што ги истекува задржувањата и ги завршува резервациите |

@@ -19,8 +19,11 @@ sequenceDiagram
   MQ-)PY: reservation.held
   Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount)
   C->>GW: GET /api/reservations/:id/payment
-  GW->>PY: GetPaymentForReservation
-  PY-->>C: checkout_url
+  GW->>RS: GetReservation(id)
+  RS-->>GW: Reservation (provider_id, проверена сопственост)
+  GW->>PY: GetPaymentForReservation (x-tenant-id = provider_id)
+  PY-->>GW: Payment (checkout_url)
+  GW-->>C: 200 checkout_url
   C->>MP: отвора checkout, клик Pay
   MP->>PY: POST /webhooks/mockpay (HMAC)
   Note over PY: Една трансакција: payment SUCCEEDED,<br/>ledger SUCCEEDED, outbox payment.succeeded
