@@ -1,13 +1,9 @@
-import {Inject} from '@nestjs/common';
 import {common, payment as pb, toTimestamp} from '@rd/proto';
 import {AppError, assertActsAsProvider, currentContext, requireActor, TenantTx} from '@rd/service-kit';
 import {GrpcController} from '@rd/service-kit/nest';
-import type {Config} from '../config.js';
 import type {Ledger, Payment} from '../generated/prisma/client.js';
 import type {Tx} from '../prisma.js';
-import {CONFIG} from '../tokens.js';
 import {money} from './money.js';
-import {PaymentService} from './payment.service.js';
 
 const DEFAULT_PAGE_SIZE = 20;
 const MAX_PAGE_SIZE = 50;
@@ -15,11 +11,7 @@ const MAX_PAGE_SIZE = 50;
 @GrpcController()
 @pb.PaymentServiceControllerMethods()
 export class PaymentGrpcController implements pb.PaymentServiceController {
-  constructor(
-    private readonly tenantTx: TenantTx<Tx>,
-    private readonly payments: PaymentService,
-    @Inject(CONFIG) private readonly config: Config,
-  ) {}
+  constructor(private readonly tenantTx: TenantTx<Tx>) {}
 
   /**
    * The caller must be the reservation's consumer or provider. `x-tenant-id` (set by the gateway) is the
@@ -63,7 +55,8 @@ export class PaymentGrpcController implements pb.PaymentServiceController {
       status: row.status as pb.PaymentStatus,
       amount: money(row.amount),
       currency: row.currency as common.Currency,
-      checkoutUrl: row.status === 'PENDING' && row.checkoutRef ? this.payments.checkoutUrl(row.checkoutRef) : undefined,
+      // only once the checkout worker created the provider's session; the web shows "Preparing payment…" until then
+      checkoutUrl: row.status === 'PENDING' && row.checkoutUrl ? row.checkoutUrl : undefined,
       createdAt: toTimestamp(row.createdAt),
       updatedAt: toTimestamp(row.updatedAt),
       providerId: row.providerId,
