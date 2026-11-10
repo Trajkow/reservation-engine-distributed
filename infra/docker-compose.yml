@@ -157,6 +157,20 @@ services:
       postgres: {condition: service_healthy}
       rabbitmq: {condition: service_healthy}
 
+  # owned by phase D9a (simulated external payment company; HTTP only, in-memory, no postgres/rabbitmq)
+  mockpay:
+    profiles: ['app']
+    build: {context: .., dockerfile: apps/mockpay/Dockerfile}
+    ports: ['3060:3060']
+    env_file:
+      - {path: ../apps/mockpay/.env.compose, required: false}
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -qO- http://127.0.0.1:3060/health >/dev/null || exit 1']
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+
 volumes:
   pgdata:
   rabbitdata:
