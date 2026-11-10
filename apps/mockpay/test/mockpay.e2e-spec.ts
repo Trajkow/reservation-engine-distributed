@@ -192,12 +192,25 @@ describe('webhook delivery', () => {
     await demoPay(s.id, {card: '4242424242424242', outOfOrder: true});
     await until(() => hooksOf(s.id).length === 2);
     const got = hooksOf(s.id);
-    // Both are sent back to back as concurrent requests, so arrival order is not asserted; the stale one is
-    // identifiable by its older createdAt.
+    // The stale failure is queued only after the success was delivered, so it arrives second.
+    expect(got.map((r) => r.json.type)).toEqual(['checkout.succeeded', 'checkout.failed']);
     const success = got.find((r) => r.json.type === 'checkout.succeeded')!.json;
     const stale = got.find((r) => r.json.type === 'checkout.failed')!.json;
     expect(Date.parse(stale.createdAt)).toBeLessThan(Date.parse(success.createdAt));
     expect(stale.id).not.toBe(success.id);
+  });
+
+  it('out-of-order control: the stale failure waits until the success got a 2xx', async () => {
+    const s = await newSession();
+    scripts.set(s.id, [500, 500]); // success fails twice first
+    await demoPay(s.id, {card: '4242424242424242', outOfOrder: true});
+    await until(() => hooksOf(s.id).length === 4);
+    expect(hooksOf(s.id).map((r) => r.json.type)).toEqual([
+      'checkout.succeeded',
+      'checkout.succeeded',
+      'checkout.succeeded',
+      'checkout.failed',
+    ]);
   });
 
   it('delay control holds the first attempt back', async () => {
