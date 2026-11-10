@@ -18,7 +18,7 @@ CHECKOUT="$(echo "$PAY" | jq -r .checkoutUrl)"
 say "payment PENDING, checkout $CHECKOUT"
 
 step "pay through MockPay (webhook -> payment.succeeded -> reservation confirms)"
-mockpay "$CHECKOUT" pay
+say "MockPay: $(mockpay "$CHECKOUT" pay)"
 wait_status "$RES" CONFIRMED 30
 say "reservation $RES CONFIRMED"
 wait_notifications "$RES" 3 30

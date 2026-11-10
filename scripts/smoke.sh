@@ -79,21 +79,25 @@ req "$CJAR" 422 POST "/api/providers/$SLUG/reservations" "{\"serviceIds\":[\"$SE
 echo "reservation $RES1 PENDING; replay returned the same id; key reuse with another body -> 422"
 
 step "payment (created asynchronously by the saga)"
+# the checkout url (a MockPay session) is stored by the checkout worker about a second after the payment row exists
 PAY=""
-for _ in $(seq 1 20); do
+for _ in $(seq 1 40); do
   code="$(curl -s -o "$TMP/pay.json" -w '%{http_code}' -b "$CJAR" "$BASE/api/reservations/$RES1/payment")"
-  if [ "$code" = 200 ]; then PAY="$(cat "$TMP/pay.json")"; break; fi
-  [ "$code" = 404 ] || fail "payment: unexpected $code: $(cat "$TMP/pay.json")"
+  if [ "$code" = 200 ] && [ -n "$(jq -r '.checkoutUrl // empty' "$TMP/pay.json")" ]; then PAY="$(cat "$TMP/pay.json")"; break; fi
+  [ "$code" = 200 ] || [ "$code" = 404 ] || fail "payment: unexpected $code: $(cat "$TMP/pay.json")"
   sleep 1
 done
-[ -n "$PAY" ] || fail "payment was not created within 20 s"
+[ -n "$PAY" ] || fail "payment with a MockPay checkout url was not created within 40 s"
 CHECKOUT="$(echo "$PAY" | jq -r .checkoutUrl)"
 echo "$PAY" | jq -e '.status == "PENDING" and .amount == "20.00"' >/dev/null || fail "unexpected payment: $PAY"
 echo "payment PENDING, checkout $CHECKOUT"
 
-step "pay through MockPay"
-code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$CHECKOUT/pay")"
-[ "$code" = 303 ] || fail "MockPay pay returned $code (expected 303 redirect)"
+step "pay through MockPay (demo API, card 4242 4242 4242 4242)"
+MOCKPAY_BASE="${CHECKOUT%/checkout/*}"
+code="$(curl -s -o "$TMP/mp.json" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+  --data '{"card":"4242424242424242"}' "$MOCKPAY_BASE/demo/sessions/${CHECKOUT##*/}/pay")"
+[ "$code" = 200 ] || [ "$code" = 201 ] || fail "MockPay pay returned $code: $(cat "$TMP/mp.json")"
+[ "$(jq -r .outcome "$TMP/mp.json")" = succeeded ] || fail "MockPay outcome: $(cat "$TMP/mp.json")"
 STATUS=""
 for _ in $(seq 1 30); do
   STATUS="$(req "$CJAR" 200 GET /api/me/reservations | jq -r --arg id "$RES1" '.[] | select(.id == $id) | .status')"

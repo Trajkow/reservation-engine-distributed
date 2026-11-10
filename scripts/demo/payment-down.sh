@@ -41,6 +41,6 @@ for _ in $(seq 1 12); do [ "$(queue_depth payment.events)" = 0 ] && break; sleep
 say "payment.events depth after catch-up: $(queue_depth payment.events)"
 
 step "pay -> reservation CONFIRMED"
-mockpay "$(echo "$PAY" | jq -r .checkoutUrl)" pay
+say "MockPay: $(mockpay "$(echo "$PAY" | jq -r .checkoutUrl)" pay)"
 wait_status "$RES" CONFIRMED 30
 pass "no event lost: the hold made while payment was down was paid and CONFIRMED ($RES)"
