@@ -2,10 +2,13 @@
 BEGIN;
 
 -- Seed past RLS (superuser): two providers.
-INSERT INTO payment.payment (id, provider_id, reservation_id, consumer_id, checkout_ref, amount, fee_amount, currency,
-                             correlation_id)
-VALUES ('pa', 'provA', 'resA', 'consA', 'refA', 100.00, 10.00, 'EUR', gen_random_uuid()),
-       ('pb', 'provB', 'resB', 'consB', 'refB', 50.00, 0.00, 'MKD', gen_random_uuid());
+INSERT INTO payment.payment (id, provider_id, reservation_id, consumer_id, checkout_ref, provider, provider_session_id,
+                             amount, fee_amount, currency, correlation_id)
+VALUES ('pa', 'provA', 'resA', 'consA', 'refA', 'mockpay', 'cs_A', 100.00, 10.00, 'EUR', gen_random_uuid()),
+       ('pb', 'provB', 'resB', 'consB', 'refB', 'mockpay', 'cs_B', 50.00, 0.00, 'MKD', gen_random_uuid());
+INSERT INTO payment.provider_refund (id, provider_id, payment_id, amount, currency)
+VALUES ('ra', 'provA', 'pa', 100.00, 'EUR'),
+       ('rb', 'provB', 'pb', 50.00, 'MKD');
 INSERT INTO payment.ledger (id, provider_id, consumer_id, payment_id, reservation_id, amount, platform_fee, service_cost,
                             currency, status)
 VALUES ('la', 'provA', 'consA', 'pa', 'resA', 100.00, 10.00, 90.00, 'EUR', 'PENDING'),
@@ -36,6 +39,8 @@ $$
         IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: ledger visible without a tenant (%)', v_n; END IF;
         SELECT count(*) INTO v_n FROM payment.reservation_closure;
         IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: reservation_closure visible without a tenant (%)', v_n; END IF;
+        SELECT count(*) INTO v_n FROM payment.provider_refund;
+        IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: provider_refund visible without a tenant (%)', v_n; END IF;
 
         -- tenant A sees only A
         PERFORM set_config('app.provider_id', 'provA', true);
@@ -45,7 +50,11 @@ $$
         IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: provA sees foreign ledger rows'; END IF;
         SELECT count(*) INTO v_n FROM payment.reservation_closure;
         IF v_n <> 1 THEN RAISE EXCEPTION 'FAIL: provA should see exactly its closure, saw %', v_n; END IF;
-        RAISE NOTICE 'PASS: RLS isolates payment, ledger and reservation_closure per provider';
+        SELECT count(*) INTO v_n FROM payment.provider_refund WHERE provider_id <> 'provA';
+        IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: provA sees foreign provider_refund rows'; END IF;
+        SELECT count(*) INTO v_n FROM payment.provider_refund;
+        IF v_n <> 1 THEN RAISE EXCEPTION 'FAIL: provA should see exactly its refund, saw %', v_n; END IF;
+        RAISE NOTICE 'PASS: RLS isolates payment, ledger, reservation_closure and provider_refund per provider';
 
         -- cannot write another tenant's rows (WITH CHECK)
         v_err := false;
@@ -61,6 +70,12 @@ $$
             VALUES ('l_x', 'provB', 'consB', 'pb', 'resB', 1.00, 0, 1.00, 'MKD', 'FAILED');
         EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
         IF NOT v_err THEN RAISE EXCEPTION 'FAIL: provA must not insert a ledger row for provB'; END IF;
+        v_err := false;
+        BEGIN
+            INSERT INTO payment.provider_refund (id, provider_id, payment_id, amount, currency)
+            VALUES ('r_x', 'provB', 'pb', 1.00, 'MKD');
+        EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
+        IF NOT v_err THEN RAISE EXCEPTION 'FAIL: provA must not insert a provider_refund for provB'; END IF;
         RAISE NOTICE 'PASS: cross-tenant inserts rejected';
 
         -- cross-tenant UPDATE touches nothing
@@ -72,6 +87,36 @@ $$
         -- allowed columns: status (and updated_at); not amount; no DELETE on anything
         UPDATE payment.payment SET status = 'SUCCEEDED', updated_at = now() WHERE id = 'pa';
         RAISE NOTICE 'PASS: payment_app can update status and updated_at';
+        UPDATE payment.payment
+        SET provider_session_id = 'cs_A2', checkout_url = 'http://x/checkout/cs_A2', provider_payment_id = 'pi_1',
+            checkout_last_error = NULL, provider = 'mockpay'
+        WHERE id = 'pa';
+        RAISE NOTICE 'PASS: payment_app can set the checkout result and the provider payment id';
+        v_err := false;
+        BEGIN
+            UPDATE payment.payment SET checkout_attempts = 0 WHERE id = 'pa';
+        EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
+        IF NOT v_err THEN RAISE EXCEPTION 'FAIL: payment_app must not touch checkout_attempts (only the claim function does)'; END IF;
+        UPDATE payment.provider_refund SET status = 'SUBMITTED', provider_refund_id = 're_1', last_error = NULL, updated_at = now() WHERE id = 'ra';
+        UPDATE payment.provider_refund SET status = 'SUCCEEDED' WHERE id = 'rb';
+        GET DIAGNOSTICS v_n = ROW_COUNT;
+        IF v_n <> 0 THEN RAISE EXCEPTION 'FAIL: provA updated provB''s provider_refund'; END IF;
+        v_err := false;
+        BEGIN
+            UPDATE payment.provider_refund SET amount = 1.00 WHERE id = 'ra';
+        EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
+        IF NOT v_err THEN RAISE EXCEPTION 'FAIL: payment_app must not update provider_refund.amount'; END IF;
+        v_err := false;
+        BEGIN
+            UPDATE payment.provider_refund SET attempts = 0 WHERE id = 'ra';
+        EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
+        IF NOT v_err THEN RAISE EXCEPTION 'FAIL: payment_app must not update provider_refund.attempts'; END IF;
+        v_err := false;
+        BEGIN
+            DELETE FROM payment.provider_refund WHERE id = 'ra';
+        EXCEPTION WHEN insufficient_privilege THEN v_err := true; END;
+        IF NOT v_err THEN RAISE EXCEPTION 'FAIL: payment_app must not delete provider_refund rows'; END IF;
+        RAISE NOTICE 'PASS: column-level UPDATE on provider_refund, no DELETE, no cross-tenant update';
         v_err := false;
         BEGIN
             UPDATE payment.payment SET amount = 999.00 WHERE id = 'pa';
@@ -106,9 +151,12 @@ $$
 
         -- webhook lookup: tenantless, via the SECURITY DEFINER function only
         PERFORM set_config('app.provider_id', '', true);
-        SELECT payment.lookup_provider_by_payment_ref('refB') INTO v_prov;
+        SELECT payment.lookup_provider_by_payment_ref('cs_B') INTO v_prov;
         IF v_prov IS DISTINCT FROM 'provB' THEN
-            RAISE EXCEPTION 'FAIL: lookup_provider_by_payment_ref(refB) = %', v_prov;
+            RAISE EXCEPTION 'FAIL: lookup_provider_by_payment_ref(cs_B) = %', v_prov;
+        END IF;
+        IF payment.lookup_provider_by_payment_ref('refB') IS NOT NULL THEN
+            RAISE EXCEPTION 'FAIL: the lookup is by provider_session_id, not by the legacy checkout_ref';
         END IF;
         IF payment.lookup_provider_by_payment_ref('nope') IS NOT NULL THEN
             RAISE EXCEPTION 'FAIL: lookup of an unknown ref must be NULL';
@@ -157,23 +205,23 @@ $$
         RAISE NOTICE 'PASS: all tenant tables have ENABLE + FORCE RLS and provider_isolation';
 
         -- SECURITY DEFINER hygiene: exactly the lookup function, fixed search_path, not executable by PUBLIC
-        SELECT string_agg(p.proname, ', ')
+        SELECT string_agg(p.proname, ', ' ORDER BY p.proname)
         INTO v_bad
         FROM pg_proc p
                  JOIN pg_namespace n ON n.oid = p.pronamespace
         WHERE p.prosecdef AND n.nspname IN ('payment', 'public');
-        IF v_bad IS DISTINCT FROM 'lookup_provider_by_payment_ref' THEN
+        IF v_bad IS DISTINCT FROM 'claim_checkouts, claim_refunds, lookup_provider_by_payment_ref, worker_backlog' THEN
             RAISE EXCEPTION 'FAIL: unexpected SECURITY DEFINER functions: %', v_bad;
         END IF;
         IF EXISTS (SELECT 1
                    FROM pg_proc p
-                   WHERE p.proname = 'lookup_provider_by_payment_ref'
+                   WHERE p.prosecdef AND p.pronamespace = 'payment'::regnamespace
                      AND (NOT EXISTS (SELECT 1 FROM unnest(p.proconfig) c WHERE c LIKE 'search_path=%' AND c LIKE '%pg_temp%')
                        OR has_function_privilege('public', p.oid, 'EXECUTE')
                        OR NOT has_function_privilege('payment_app', p.oid, 'EXECUTE'))) THEN
-            RAISE EXCEPTION 'FAIL: lookup_provider_by_payment_ref has a loose search_path or wrong grants';
+            RAISE EXCEPTION 'FAIL: a SECURITY DEFINER function has a loose search_path or wrong grants';
         END IF;
-        RAISE NOTICE 'PASS: SECURITY DEFINER lookup has a fixed search_path and restricted EXECUTE';
+        RAISE NOTICE 'PASS: SECURITY DEFINER functions have a fixed search_path and restricted EXECUTE';
 
         -- payment_app owns nothing
         SELECT string_agg(c.relname, ', ')

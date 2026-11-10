@@ -1,9 +1,9 @@
-import {randomBytes, randomUUID} from 'node:crypto';
+import {randomUUID} from 'node:crypto';
 import {Inject, Injectable, Logger} from '@nestjs/common';
 import {makeEvent, RoutingKey, type DomainEvent} from '@rd/contracts';
 import {Outbox} from '@rd/service-kit';
-import {CONFIG} from '../tokens.js';
-import type {Config} from '../config.js';
+import {PAYMENT_PROVIDER} from '../tokens.js';
+import type {NormalizedWebhookEvent, PaymentProvider} from '../providers/provider.js';
 import type {Payment} from '../generated/prisma/client.js';
 import type {Tx} from '../prisma.js';
 import {money, serviceCost} from './money.js';
@@ -23,12 +23,8 @@ export class PaymentService {
 
   constructor(
     private readonly outbox: Outbox,
-    @Inject(CONFIG) private readonly config: Config,
+    @Inject(PAYMENT_PROVIDER) private readonly provider: PaymentProvider,
   ) {}
-
-  checkoutUrl(ref: string): string {
-    return `${this.config.MOCKPAY_PUBLIC_URL.replace(/\/$/, '')}/mockpay/checkout/${ref}`;
-  }
 
   // ---- reservation.held
 
@@ -48,16 +44,17 @@ export class PaymentService {
       currency: p.currency,
       expiresAt: new Date(p.expiresAt),
       correlationId: event.correlationId,
+      provider: this.provider.name,
     };
     if (closed) {
       // expired/cancelled overtook held: nothing to pay any more, so no checkout and no ledger row.
-      await tx.payment.create({data: {...base, status: 'CANCELLED', checkoutRef: null}});
+      await tx.payment.create({data: {...base, status: 'CANCELLED'}});
       this.log.log(`reservation ${p.reservationId} was already ${closed.status}: payment created CANCELLED`);
       return;
     }
-    const payment = await tx.payment.create({
-      data: {...base, status: 'PENDING', checkoutRef: randomBytes(24).toString('base64url')},
-    });
+    // No checkout yet: an HTTP call to the provider must not run inside this transaction. The checkout worker creates
+    // the session (idempotent on the payment id) and stores its id and url.
+    const payment = await tx.payment.create({data: {...base, status: 'PENDING'}});
     await this.ledger(tx, payment, 'PENDING');
   }
 
@@ -112,8 +109,15 @@ export class PaymentService {
 
   // ---- webhook outcomes (called by the webhook handler inside its transaction)
 
-  async onPaymentCaptured(tx: Tx, found: Payment): Promise<'succeeded' | 'late-refunded' | 'ignored'> {
+  async onPaymentCaptured(
+    tx: Tx,
+    found: Payment,
+    providerPaymentId?: string,
+  ): Promise<'succeeded' | 'late-refunded' | 'ignored'> {
     const ctx = this.ctxOf(found);
+    if (providerPaymentId && !found.providerPaymentId) {
+      await tx.payment.updateMany({where: {id: found.id}, data: {providerPaymentId}});
+    }
     if (found.status === 'PENDING') {
       if (!(await this.transition(tx, found.id, 'PENDING', 'SUCCEEDED'))) return 'ignored';
       await this.ledger(tx, found, 'SUCCEEDED');
@@ -133,6 +137,7 @@ export class PaymentService {
       if (already > 0) return 'ignored'; // a second captured webhook (other eventId) for the same checkout
       await this.ledger(tx, found, 'SUCCEEDED');
       await this.ledger(tx, found, 'REFUNDED');
+      await this.queueProviderRefund(tx, found);
       await this.publish(tx, RoutingKey.PaymentRefunded, ctx, {
         paymentId: found.id,
         reservationId: found.reservationId,
@@ -159,10 +164,14 @@ export class PaymentService {
 
   // ---- building blocks
 
-  /** MockPay refunds instantly; a real provider would answer asynchronously. */
+  /**
+   * Books the refund (status, ledger, event) and queues it for the provider in the same transaction; the refund worker
+   * submits it and the provider's `refund.succeeded` webhook closes it.
+   */
   private async refund(tx: Tx, found: Payment, reason: 'LATE_PAYMENT' | 'CANCELLED', ctx: Ctx): Promise<void> {
     if (!(await this.transition(tx, found.id, 'SUCCEEDED', 'REFUNDED'))) return;
     await this.ledger(tx, found, 'REFUNDED');
+    await this.queueProviderRefund(tx, found);
     await this.publish(tx, RoutingKey.PaymentRefunded, ctx, {
       paymentId: found.id,
       reservationId: found.reservationId,
@@ -170,6 +179,35 @@ export class PaymentService {
       currency: found.currency,
       reason,
     });
+  }
+
+  /** Refund outbox: one row per REFUNDED ledger row, inserted in the same transaction. */
+  private queueProviderRefund(tx: Tx, found: Payment) {
+    return tx.providerRefund.create({
+      data: {
+        id: randomUUID(),
+        providerId: found.providerId,
+        paymentId: found.id,
+        amount: money(found.amount),
+        currency: found.currency,
+      },
+    });
+  }
+
+  /** The provider confirmed a refund (`refund.succeeded`): SUBMITTED (or still PENDING, if it overtook us) -> SUCCEEDED. */
+  async onRefundConfirmed(tx: Tx, found: Payment, event: NormalizedWebhookEvent): Promise<'refunded' | 'ignored'> {
+    const open = ['PENDING', 'SUBMITTED'] as const;
+    const byId = event.providerRefundId
+      ? await tx.providerRefund.findFirst({where: {providerRefundId: event.providerRefundId}})
+      : null;
+    // The webhook can beat the worker's bookkeeping of the submit response: then match the payment's open refund.
+    const row = byId ?? (await tx.providerRefund.findFirst({where: {paymentId: found.id, status: {in: [...open]}}}));
+    if (!row) return 'ignored';
+    const {count} = await tx.providerRefund.updateMany({
+      where: {id: row.id, status: {in: [...open]}},
+      data: {status: 'SUCCEEDED', providerRefundId: event.providerRefundId ?? row.providerRefundId, lastError: null},
+    });
+    return count === 1 ? 'refunded' : 'ignored';
   }
 
   /** Atomic `UPDATE … WHERE status = from`. False when someone else moved it first. */

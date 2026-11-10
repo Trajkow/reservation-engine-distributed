@@ -24,13 +24,23 @@ rate limited to 10/hour/IP) and every other script reuses them. Each run picks a
 | 5 | `duplicate-message.sh` | the same `payment.succeeded` envelope published again: counts before = after | ~15 s |
 | 6 | `poison.sh` | invalid envelope -> `notification.events.dlq` after one delivery, no retries | ~5 s |
 | 7 | `expire.sh` | hold of 1 minute expires: `EXPIRED`, payment `CANCELLED`, slot free again | ~1-2.5 min |
-| 8 | `late-payment.sh` | pay after expiry: `payment.refunded {LATE_PAYMENT}`, ledger `SUCCEEDED` + `REFUNDED`, reservation stays `EXPIRED` | ~1-2.5 min |
+| 8 | `late-payment.sh` | pay after expiry: `payment.refunded {LATE_PAYMENT}`, ledger `SUCCEEDED` + `REFUNDED`, `provider_refund` `SUCCEEDED`, reservation stays `EXPIRED` | ~1-2.5 min |
+| 9 | `webhook-retry.sh` | payment stopped while MockPay's webhook is sent: failing delivery attempts, retry succeeds after the restart, `CONFIRMED` | ~40 s |
+| 10 | `webhook-duplicate.sh` | the same webhook twice plus a stale `checkout.failed` after the success: payment logs `duplicate` / `ignored`, one ledger row | ~15 s |
+
+Payment goes through **MockPay**, a separate provider service (http://localhost:3060, started by `pnpm stack:up`).
+The scripts pay through its demo API (`POST /demo/sessions/:id/pay`, card `4242 4242 4242 4242`; the form takes the
+same card, `4000 0000 0000 0002` is declined). The payment is created on `reservation.held` and the checkout url about
+a second later, so the scripts wait for `checkoutUrl` before paying. **MockPay dashboard:** http://localhost:3060/dashboard
+(sessions, webhook deliveries with every attempt, refunds; refreshes every 2 s): keep it open while running 3, 8, 9, 10.
 
 For a live talk run 7 and 8 in the background first (they wait for the per-minute sweeper), show 1-6 meanwhile.
 They both change the Provider's hold length to 1 minute and set it back to 15 at the end, so do not run them at the
 same time as each other.
 
-Useful screens while presenting: RabbitMQ UI http://127.0.0.1:15672 (rd/rd), `docker compose -p rd logs -f notification`,
+Scripts 9 and 10 do not need the sweeper; 9 stops `payment` like 3 (and starts it again on exit).
+
+Useful screens while presenting: MockPay dashboard http://localhost:3060/dashboard, RabbitMQ UI http://127.0.0.1:15672 (rd/rd), `docker compose -p rd logs -f notification`,
 `scripts/smoke.sh` (the all-in-one check).
 
 ## Expected output (shortened)
@@ -45,6 +55,11 @@ Useful screens while presenting: RabbitMQ UI http://127.0.0.1:15672 (rd/rd), `do
 - `poison`: DLQ `0 -> 1`, `x-death reason: rejected, count 1`; the script purges its own message afterwards
   (`DEMO_KEEP_DLQ=1` keeps it for the slides).
 - `expire`: second booking of the held slot `409`, then `EXPIRED`, payment `CANCELLED`, slot books again.
+- `webhook-retry`: two or more failing attempts (`error=...` / no status), then the delivery `delivered` with a `200`
+  after `payment` is back; reservation `CONFIRMED`, payment `SUCCEEDED`.
+- `webhook-duplicate`: three delivered webhooks (success, same success, stale failure); payment log lines
+  `... duplicate: already processed` and `... ignored: payment ... is SUCCEEDED`; ledger one `SUCCEEDED`, one
+  `payment.succeeded`, no `payment.failed`.
 - `late-payment`: ledger rows `PENDING`, `SUCCEEDED`, `REFUNDED`; payment `CANCELLED` (or `REFUNDED` when the webhook
   wins the race: both accepted, the script prints which happened).
 
@@ -53,7 +68,7 @@ Useful screens while presenting: RabbitMQ UI http://127.0.0.1:15672 (rd/rd), `do
 Nothing is required: every run uses fresh slots and idempotency keys. To start from a clean slate:
 
 - `rm -rf /tmp/rd-demo` creates a new demo Provider and Consumer on the next run (uses 2 of the 10 sign-ups/hour).
-- Scripts that stop a service (`payment-down`, `catalog-down`) start it again on exit, also on failure. If a run was
+- Scripts that stop a service (`payment-down`, `webhook-retry`, `catalog-down`) start it again on exit, also on failure. If a run was
   killed: `docker start rd-payment-1 rd-catalog-1`.
 - A leftover poison message: `scripts/dlq.sh purge notification`.
 - Hold length stuck at 1 minute after an aborted `expire`/`late-payment`: any other script sets it back to 15.

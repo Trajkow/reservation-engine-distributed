@@ -10,7 +10,7 @@ set_hold_minutes 15
 step "make a paid booking (payment.succeeded is processed once)"
 RES="$(book_ok "$(pick_slot)")"
 PAY="$(wait_payment "$RES")"
-mockpay "$(echo "$PAY" | jq -r .checkoutUrl)" pay
+say "MockPay: $(mockpay "$(echo "$PAY" | jq -r .checkoutUrl)" pay)"
 wait_status "$RES" CONFIRMED 30
 wait_notifications "$RES" 3 30
 sleep 2

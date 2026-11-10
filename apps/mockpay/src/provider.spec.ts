@@ -23,11 +23,18 @@ const body = {
 const OK_CARD = {card: '4242424242424242', duplicate: false, delaySeconds: 0, outOfOrder: false};
 
 let sent: {event: WebhookEvent; delayMs: number}[];
+let hooks: (() => void)[];
 let provider: ProviderService;
 
 beforeEach(() => {
   sent = [];
-  const deliveries = {enqueue: (event: WebhookEvent, delayMs = 0) => sent.push({event, delayMs})} as unknown as DeliveryService;
+  hooks = [];
+  const deliveries = {
+    enqueue: (event: WebhookEvent, delayMs = 0, onDelivered?: () => void) => {
+      sent.push({event, delayMs});
+      if (onDelivered) hooks.push(onDelivered);
+    },
+  } as unknown as DeliveryService;
   provider = new ProviderService(config, deliveries);
 });
 
@@ -118,6 +125,8 @@ describe('card outcomes', () => {
 
   it('out of order sends an older checkout.failed after the success', () => {
     pay('4242424242424242', {outOfOrder: true});
+    expect(sent.map((x) => x.event.type)).toEqual(['checkout.succeeded']); // the stale one waits for the 2xx
+    hooks[0]!();
     expect(sent.map((x) => x.event.type)).toEqual(['checkout.succeeded', 'checkout.failed']);
     expect(Date.parse(sent[1]!.event.createdAt)).toBeLessThan(Date.parse(sent[0]!.event.createdAt));
     expect(sent[1]!.event.id).not.toBe(sent[0]!.event.id);

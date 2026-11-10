@@ -278,3 +278,25 @@ Published by **payment** when a refund was written to the ledger. Consumers: not
   }
 }
 ```
+
+## Provider webhooks (external, not on RabbitMQ)
+
+These are **not** events of this system. They are HTTP calls from the payment provider (MockPay, later Stripe) to
+`POST /webhooks/:provider` on the `payment` service. They never touch the `reservation.events` exchange, have no
+envelope, no outbox and no `processed_message` row; `payment` makes them idempotent with `payment.webhook_event`
+(`event_id`) and turns them into the real events above (`payment.succeeded`, `payment.failed`, `payment.refunded`).
+Delivery is at-least-once with retries (MockPay: 2, 5, 10, 30, 60, 60... s for up to 15 minutes, same `id` every
+time) and may be out of order.
+
+Signature header: `MockPay-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256(secret, "<t>.<raw body>")>`, tolerance
+300 s. Body: `{id, type, createdAt, data}`.
+
+| Webhook `type` | Direction | Transport | Normalized in `payment` | Resulting internal event |
+|---|---|---|---|---|
+| `checkout.succeeded` | MockPay → `payment` | HTTP, external | `succeeded` (`providerPaymentId = data.paymentId`) | `payment.succeeded` (or ledger `SUCCEEDED` + `REFUNDED` and `payment.refunded` if the payment is already `CANCELLED`) |
+| `checkout.failed` | MockPay → `payment` | HTTP, external | `failed` (`data.failureCode`: `card_declined`, `insufficient_funds`) | `payment.failed` (ignored when the payment is already `SUCCEEDED`) |
+| `checkout.expired` | MockPay → `payment` | HTTP, external | `failed` | `payment.failed` (`DECLINED`); MockPay sends it only after an explicit expire call, which `payment` does not make for MockPay |
+| `refund.succeeded` | MockPay → `payment` | HTTP, external | `refunded` | none; closes the `provider_refund` row (`SUBMITTED` → `SUCCEEDED`) |
+
+Responses: `200 {"status":"ok","result":"applied"|"duplicate"|"ignored"}` after the transaction committed, `401` bad
+or missing signature, `404` unknown or inactive provider name, `422` amount or currency mismatch.

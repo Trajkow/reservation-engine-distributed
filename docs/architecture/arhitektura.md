@@ -11,6 +11,8 @@
 > идната работа. Мерењата (6.4 и 6.5) се повторливи со по една команда (`pnpm bench`, `pnpm bench:latency`).
 > Доказот дека готовите решенија се инсталирани е во 12.3.
 
+Од D9a, плаќањето оди преку граница кон надворешен провајдер (MockPay е посебен сервис, 4.5 и 7.3).
+
 Дијаграмите се во **Mermaid** (се прикажуваат директно на GitHub); копии како посебни датотеки има во
 `docs/architecture/diagrams/*.mmd`. Технички идентификатори (имиња на сервиси, routing keys, табели, RPC) се
 пишуваат на англиски во `code` фонт.
@@ -29,6 +31,7 @@
 | rabbitmq-topology | `diagrams/rabbitmq-topology.mmd` | 6.2 |
 | retry-dlq | `diagrams/retry-dlq.mmd` | 6.2 |
 | saga-happy | `diagrams/saga-happy.mmd` | 7.3 |
+| saga-webhook-retry | `diagrams/saga-webhook-retry.mmd` | 7.3 |
 | saga-payment-failed | `diagrams/saga-payment-failed.mmd` | 7.4 |
 | saga-hold-expired | `diagrams/saga-hold-expired.mmd` | 7.5 |
 | saga-late-payment-closed | `diagrams/saga-late-payment-closed.mmd` | 7.6 |
@@ -165,9 +168,10 @@ flowchart LR
   mockpay -->|"webhook (HMAC)"| system
 ```
 
-`MockPay` е надворешна компанија во улога на платежен провајдер; во проектот е симулиран внатре во сервисот
-`payment` (види 4.5). Преку истиот интерфејс (checkout + потпишан webhook) може подоцна да се замени со Stripe test
-режим.
+`MockPay` е надворешна компанија во улога на платежен провајдер. Во проектот е **посебен сервис и контејнер**
+(`apps/mockpay`, порта 3060) без пристап до нашите бази и до RabbitMQ: со `payment` разговара само преку HTTP (Bearer
+клуч во една насока, потпишан webhook во другата). `payment` го вика само преку интерфејсот `PaymentProvider` (4.5),
+па истиот интерфејс подоцна може да ја прими и Stripe во test режим.
 
 ### 3.2 C4 ниво 2: контејнери
 
@@ -183,9 +187,10 @@ flowchart TB
     auth["auth<br/>HTTP :3010, gRPC :50051"]
     catalog["catalog<br/>HTTP :3020, gRPC :50052"]
     reservation["reservation (2 реплики)<br/>HTTP :3030, gRPC :50053"]
-    payment["payment<br/>HTTP :3040, gRPC :50054<br/>+ MockPay"]
+    payment["payment<br/>HTTP :3040, gRPC :50054<br/>PaymentProvider адаптер"]
     notification["notification<br/>HTTP :3050"]
   end
+  mockpay["mockpay (надворешен систем)<br/>HTTP :3060, состојба во меморија"]
   mq[("RabbitMQ<br/>exchange reservation.events")]
   subgraph pg["PostgreSQL 16 (една инстанца, :5433 на хост)"]
     authdb[("auth_db")]
@@ -212,10 +217,12 @@ flowchart TB
   reservation <-.->|"reservation.* / payment.*"| mq
   payment <-.->|"payment.* / reservation.*"| mq
   mq -.->|"сите настани"| notification
-  browser -->|"checkout страница"| payment
+  payment -->|"HTTP: сесии и враќања (Bearer)"| mockpay
+  mockpay -->|"HTTP: потпишан webhook, со повторни обиди"| payment
+  browser -->|"checkout страница и dashboard"| mockpay
 ```
 
-Полни линии се синхрони повици (HTTP/gRPC), испрекинати се асинхрони настани преку RabbitMQ.
+Полни линии се синхрони повици (HTTP/gRPC), испрекинати се асинхрони настани преку RabbitMQ. Врската `payment` ↔ `mockpay` е HTTP и не поминува низ RabbitMQ.
 
 ### 3.3 Зошто микросервиси (и кога не би биле оправдани)
 
@@ -241,7 +248,8 @@ flowchart TB
 | `auth` | идентитет: корисници, сесии, улоги | Better Auth ги поседува своите табели |
 | `catalog` | даватели, услуги, распоред, исклучоци, провизија | претежно читање; извор на „booking context“ |
 | `reservation` | резервации, оценки, идемпотентни клучеви | јадро: слотови, конкурентност, saga од страна на резервацијата |
-| `payment` | плаќања и ledger | надворешна интеграција, финансиска евиденција |
+| `payment` | плаќања, ledger, outbox за враќања (`provider_refund`) | граница кон надворешен провајдер, финансиска евиденција |
+| `mockpay` | симулирани checkout сесии, доставувања на webhook, враќања (во меморија) | „надворешна компанија“: нема пристап до нашите податоци |
 | `notification` | евиденција на испратени известувања | чист потрошувач на настани |
 
 ---
@@ -266,8 +274,9 @@ flowchart TB
 | `auth` | 3010 (Better Auth + `/health`) | 50051 |
 | `catalog` | 3020 | 50052 |
 | `reservation` | 3030 | 50053 |
-| `payment` | 3040 (`/health`, MockPay, webhook) | 50054 |
+| `payment` | 3040 (`/health`, `POST /webhooks/:provider`) | 50054 |
 | `notification` | 3050 | нема |
+| `mockpay` | 3060 (checkout страница, `/dashboard`, API на провајдерот, `/demo/*`) | нема |
 | PostgreSQL | 5433 на хост (5432 во контејнер) | нема |
 | RabbitMQ | 5672 (AMQP), 15672 (UI) | нема |
 
@@ -429,28 +438,58 @@ context“ за `reservation`.
 
 ### 4.5 `payment`
 
-**Одговорност.** Нов код (во монолитот постоеја само табели): плаќање и checkout кај симулиран провајдер, webhook,
-ненадоместлив ledger.
+**Одговорност.** Нов код (во монолитот постоеја само табели): плаќање и checkout кај надворешен провајдер, webhook,
+ненадоместлив ledger, outbox за враќање на пари.
 
-- **Податоци:** `payment.payment`, `payment.ledger` (само додавање), `payment.webhook_event`,
+- **Податоци:** `payment.payment`, `payment.ledger` (само додавање), `payment.provider_refund`, `payment.webhook_event`,
   `payment.reservation_closure` (за неподредени настани, види 8.5), `outbox`, `processed_message`.
 - **gRPC (`rd.payment.v1.PaymentService`):** `GetPaymentForReservation`, `ListLedger`.
-- **HTTP на `:3040`:** `/health`, MockPay (`GET /mockpay/checkout/:ref`, `POST /mockpay/checkout/:ref/pay|decline`),
-  `POST /webhooks/mockpay` (потпишан webhook).
+- **HTTP на `:3040`:** `/health` и `POST /webhooks/:provider` (потпишан webhook; име на непознат или неактивен
+  провајдер → `404`). Страницата за плаќање веќе не е дел од `payment`.
 - **Потрошува:** `reservation.held`, `reservation.expired`, `reservation.cancelled`, `payment.refund_requested`.
 - **Објавува:** `payment.succeeded`, `payment.failed`, `payment.refunded`.
-- **Handler-и:** `reservation.held` → `payment` `PENDING` + ledger `PENDING` + checkout референца (случаен токен од 24
-  бајти); `reservation.expired` и `reservation.cancelled` → `PENDING → CANCELLED`; `reservation.cancelled` за веќе платено
+- **Handler-и:** `reservation.held` → `payment` `PENDING` + ledger `PENDING` (без checkout сесија: ја создава
+  работникот, види подолу); `reservation.expired` и `reservation.cancelled` → `PENDING → CANCELLED`; `reservation.cancelled` за веќе платено
   плаќање (`SUCCEEDED`) → `REFUNDED` + ledger `REFUNDED` + `payment.refunded`; `payment.refund_requested` →
   `SUCCEEDED → REFUNDED` + ledger `REFUNDED` + `payment.refunded`. Трите патеки на враќање на пари се во 7.6 и 7.7.
-- **MockPay.** Страница со износ, валута и резервација и копчиња **Pay** / **Decline**. Копчето испраќа webhook
-  `{eventId, ref, outcome, amount, currency, occurredAt}` со заглавие
-  `X-MockPay-Signature: hex(hmac_sha256(MOCKPAY_WEBHOOK_SECRET, rawBody))`, па го пренасочува прелистувачот назад
-  кон веб-апликацијата.
-- **Webhook обработка:** потпис (константно време, инаку 401) → прво се запишува `webhook_event(event_id)`
-  (дупликат = 200 без ефект) → износот и валутата мора да се совпаѓаат (инаку 422) → промена на статус + ред во
-  ledger + outbox настан во **една** трансакција → 200 дури по commit.
-- **Webhook без tenant:** давателот се наоѓа преку `SECURITY DEFINER` функција `lookup_provider_by_payment_ref`,
+- **Граница кон провајдерот (`PaymentProvider`).** Интерфејс во `apps/payment/src/providers/`: `createCheckout`,
+  `expireCheckout`, `refund` и `parseWebhook` (проверка на потпис + превод во нормализиран настан
+  `succeeded | failed | refunded`). Активниот провајдер се бира со `PAYMENT_PROVIDER` (`mockpay` по подразбирање; Stripe
+  е дополнителна цел, D9b). `payment` не знае како изгледа сесијата кај провајдерот: чува само `provider`,
+  `provider_session_id`, `checkout_url`, `provider_payment_id`.
+- **MockPay како надворешен систем.** Посебен сервис (`apps/mockpay`, `:3060`): Stripe-слично JSON API
+  (`POST /v1/checkout/sessions`, `/expire`, `POST /v1/refunds`, заглавие `Idempotency-Key`) заштитено со
+  `Authorization: Bearer ${MOCKPAY_API_KEY}`; checkout страница со форма за картичка (`4242 4242 4242 4242` успева,
+  `4000 0000 0000 0002` е одбиена, `4000 0000 0000 9995` нема средства, `4000 0000 0000 0077` е „бавна банка“);
+  `/dashboard` со сесии, секој обид за доставување на webhook (статус, латенција) и враќања. Состојбата е само во
+  меморија: рестарт ги губи отворените сесии (граница на симулаторот, не на системот).
+- **Потпишан webhook.** `MockPay-Signature: t=<unix>,v1=hex(hmac_sha256(MOCKPAY_WEBHOOK_SECRET, "<t>.<rawBody>"))`,
+  толеранција 300 s, споредба во константно време; body `{id, type, createdAt, data}` со типови `checkout.succeeded`,
+  `checkout.failed`, `checkout.expired`, `refund.succeeded`. Овие типови се **надворешни** (не се на RabbitMQ, види
+  `event-catalog.md`). Ако `payment` не одговори со 2xx за 5 s, MockPay повторува со чекор 2, 5, 10, 30, 60, 60… s
+  до 15 минути, секогаш со истиот `id` на настанот.
+- **Асинхрон checkout (работник).** `reservation.held` само го создава редот `PENDING`; `CheckoutWorker` (опрашување
+  на ~1 s) ја создава сесијата кај провајдерот со `Idempotency-Key = payment.id`, па го запишува `checkout_url`.
+  Ако провајдерот не е достапен, се повторува со backoff 2, 4, 8… (највеќе 60 s) додека плаќањето е `PENDING`, и истиот
+  клуч гарантира една сесија. Затоа `GetPaymentForReservation` враќа `checkoutUrl` дури кога постои, а UI дотогаш
+  покажува „подготовка на плаќање“. Работникот зема „должни“ редови преку `SECURITY DEFINER` функција
+  (`claim_checkouts`, `FOR UPDATE SKIP LOCKED`) зашто работи без tenant, а `FORCE RLS` важи и за сопственикот;
+  backoff-от е истовремено и закуп, па втора реплика не го презема редот додека првиот повик трае. Над тоа стои
+  `pg_try_advisory_xact_lock`.
+- **Outbox за враќање на пари (`provider_refund`).** Секој пат кога се запишува ред `REFUNDED` во ledger (откажување на
+  платена резервација, `payment.refund_requested`, задоцнет webhook врз `CANCELLED` плаќање), во **истата
+  трансакција** се вметнува и ред `provider_refund` (`PENDING`). `RefundWorker` го праќа до провајдерот
+  (`Idempotency-Key = provider_refund.id`) → `SUBMITTED`; webhook-от `refund.succeeded` го затвора во `SUCCEEDED`.
+  Неповратна грешка (400/404/409/422) или 20 обиди → `FAILED` со `last_error`. Така „парите се вратени“ никогаш не
+  зависи од тоа дали провајдерот бил достапен во моментот на одлуката.
+- **Здравје.** `/health` покажува `pendingCheckouts`, `pendingRefunds` и `awaitingRefundWebhook` покрај заостанатоста
+  на outbox.
+- **Webhook обработка:** `POST /webhooks/:provider` → `parseWebhook` (потпис, инаку 401) → прво се запишува
+  `webhook_event(event_id)` (дупликат = `200 {result:"duplicate"}` без ефект, се запишува во логот) → износот и валутата мора да се совпаѓаат (инаку 422) → промена на статус + ред во
+  ledger + outbox настан во **една** трансакција → 200 дури по commit. Неочекуван настан (на пр. застарен
+  `checkout.failed` по успехот) се одговара со `200 {result:"ignored"}`, исто така со запис во логот.
+- **Webhook без tenant:** давателот се наоѓа преку `SECURITY DEFINER` функција `lookup_provider_by_payment_ref`
+  (по `provider_session_id`),
   потоа `TenantTx`.
 - **`CANCELLED` плаќање никогаш не се враќа во `SUCCEEDED`.** Ако клиентот плати откако плаќањето е затворено,
   парите се во ledger (`SUCCEEDED` + `REFUNDED`), а статусот на `payment` останува `CANCELLED`
@@ -737,8 +776,9 @@ erDiagram
 
 | Табела | Клучни колони |
 |---|---|
-| `payment` | `id`, `provider_id`, `reservation_id` (unique), `consumer_id`, `amount`, `currency`, `fee_amount`, `status`, `expires_at`, `checkout_ref` (unique, `NULL` за плаќање создадено веќе `CANCELLED`), `correlation_id` |
+| `payment` | `id`, `provider_id`, `reservation_id` (unique), `consumer_id`, `amount`, `currency`, `fee_amount`, `status`, `expires_at`, `provider`, `provider_session_id` (unique), `checkout_url`, `provider_payment_id`, `checkout_attempts`, `checkout_next_at`, `checkout_last_error`, `checkout_ref` (наследено, не се пишува), `correlation_id` |
 | `ledger` | `id`, `provider_id`, `consumer_id`, `payment_id`, `reservation_id`, `amount` (бруто), `platform_fee`, `service_cost`, `currency`, `status` |
+| `provider_refund` | `id`, `provider_id`, `payment_id` (unique), `amount`, `currency`, `status` (`PENDING`, `SUBMITTED`, `SUCCEEDED`, `FAILED`), `provider_refund_id`, `attempts`, `next_attempt_at`, `last_error`: outbox за враќања кон провајдерот |
 | `webhook_event` | `event_id` (pk), `ref`, `outcome`, `provider_id`, `received_at`: дедупликација на webhook-ови |
 | `reservation_closure` | `reservation_id` (pk), `provider_id`, `status` (`EXPIRED`/`CANCELLED`), `closed_at`: за настани што стигнале пред плаќањето (8.5) |
 | `outbox`, `processed_message` | види 5.4 |
@@ -747,6 +787,7 @@ erDiagram
 %% name: er-payment
 erDiagram
   PAYMENT ||--o{ LEDGER : "append only entries"
+  PAYMENT ||--o| PROVIDER_REFUND : "refund outbox"
   PAYMENT {
     uuid id PK
     string provider_id
@@ -757,7 +798,12 @@ erDiagram
     decimal fee_amount "snapshot"
     string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
     timestamptz expires_at
-    string checkout_ref UK "= payment_service_ref, NULL ако нема checkout"
+    string provider "mockpay"
+    string provider_session_id UK "NULL додека работникот не создаде сесија"
+    string checkout_url
+    string provider_payment_id
+    int checkout_attempts
+    timestamptz checkout_next_at "backoff и закуп"
     uuid correlation_id "од reservation.held"
   }
   LEDGER {
@@ -771,6 +817,18 @@ erDiagram
     decimal service_cost "amount minus platform_fee"
     string currency
     string status "PENDING, SUCCEEDED, FAILED, REFUNDED"
+  }
+  PROVIDER_REFUND {
+    uuid id PK "= Idempotency-Key кон провајдерот"
+    string provider_id
+    uuid payment_id FK "unique, враќањата се целосни"
+    decimal amount
+    string currency
+    string status "PENDING, SUBMITTED, SUCCEEDED, FAILED"
+    string provider_refund_id
+    int attempts
+    timestamptz next_attempt_at
+    string last_error
   }
   WEBHOOK_EVENT {
     string event_id PK "dedupe of provider webhooks"
@@ -797,7 +855,8 @@ erDiagram
   такви права. Исправки се прават исклучиво со нови редови (напр. `SUCCEEDED` па `REFUNDED`).
 - **Премини на `payment.status`:** `PENDING → SUCCEEDED | FAILED | CANCELLED`, `SUCCEEDED → REFUNDED`; сè друго се
   одбива (`guard_payment_status`).
-- **RLS** по `provider_id` врз `payment` и `ledger`.
+- **RLS** по `provider_id` врз `payment`, `ledger` и `provider_refund`. Работниците земаат работа преку `SECURITY DEFINER`
+  функциите `claim_checkouts`, `claim_refunds` и `worker_backlog` (миграција `0002_payment_provider`).
 
 #### `notification_db` (шема `notification`)
 
@@ -1125,7 +1184,7 @@ message CreateReservationRequest {
 **`payment.proto`: услуга и порака за плаќање** (`LEDGER_` префиксот е заради опсегот на enum вредностите во proto3):
 
 ```proto
-// payment service (gRPC 50054). The MockPay checkout page and the webhook are HTTP on 3040, not gRPC.
+// payment service (gRPC 50054). The provider webhook is HTTP on 3040 (POST /webhooks/:provider), not gRPC.
 // Payment rows are RLS-protected: callers set x-tenant-id = the reservation's provider id.
 service PaymentService {
   // GET /api/reservations/:id/payment. Access: the reservation's consumer or provider (x-actor-*); the gateway has
@@ -1704,7 +1763,7 @@ sequenceDiagram
   participant CT as catalog
   participant MQ as RabbitMQ
   participant PY as payment
-  participant MP as MockPay
+  participant MP as MockPay (надворешен)
   C->>GW: POST /api/providers/:slug/reservations (Idempotency-Key)
   GW->>CT: GetProviderBySlug(slug)
   GW->>RS: CreateReservation (gRPC, метаподатоци)
@@ -1715,16 +1774,20 @@ sequenceDiagram
   GW-->>C: 201 резервација (PENDING)
   RS-)MQ: reservation.held (outbox relay)
   MQ-)PY: reservation.held
-  Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount)
+  Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount), без checkout
+  PY->>MP: CheckoutWorker: POST /v1/checkout/sessions (Idempotency-Key = payment.id)
+  MP-->>PY: session id + url
+  Note over PY: checkout_url се запишува
   C->>GW: GET /api/reservations/:id/payment
   GW->>RS: GetReservation(id)
   RS-->>GW: Reservation (provider_id, проверена сопственост)
   GW->>PY: GetPaymentForReservation (x-tenant-id = provider_id)
   PY-->>GW: Payment (checkout_url)
   GW-->>C: 200 checkout_url
-  C->>MP: отвора checkout, клик Pay
-  MP->>PY: POST /webhooks/mockpay (HMAC)
+  C->>MP: отвора checkout, картичка 4242…, Pay
+  MP->>PY: POST /webhooks/mockpay (MockPay-Signature)
   Note over PY: Една трансакција: payment SUCCEEDED,<br/>ledger SUCCEEDED, outbox payment.succeeded
+  PY-->>MP: 200
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: PENDING → CONFIRMED + outbox reservation.confirmed
@@ -1736,10 +1799,55 @@ sequenceDiagram
 2. Рутата за плаќање има два повика: `GetReservation` ја проверува сопственоста и го дава `provider_id` за RLS на
    `payment` (4.1).
 3. Ако настанот `reservation.held` уште не е обработен, плаќање сè уште нема: `payment` враќа `NOT_FOUND`, а
-   `gateway` `404 PAYMENT_NOT_READY`; UI покажува „подготовка на плаќање“ и повторно прашува.
+   `gateway` `404 PAYMENT_NOT_READY`. Дури и откако редот постои, `checkoutUrl` е празен додека `CheckoutWorker` не ја
+   создаде сесијата кај MockPay (~1 s); UI покажува „подготовка на плаќање“ и повторно прашува.
 4. Додека е `PENDING`, UI го опрашува статусот на ~2 s.
 5. Провизијата е snapshot: `feeAmount` патува во `reservation.held`, па `payment` го запишува во
    `ledger.platform_fee` (`service_cost = amount - platform_fee`; провизијата е по подразбирање `0.00`).
+
+#### Плаќање со повторени webhooks
+
+Провајдерот е надворешен систем, па доставата на резултатот е асинхрона и може да задоцни, да се повтори или да
+стигне во погрешен редослед. MockPay го зачувува webhook-от во своја опашка и го праќа повторно додека не добие 2xx.
+`payment` е идемпотентен (`webhook_event`), па дупликатот е без ефект, а застарен `checkout.failed` по успехот се
+одбива со `ignored`. Скрипти: [`webhook-retry.sh`](../../scripts/demo/webhook-retry.sh) и
+[`webhook-duplicate.sh`](../../scripts/demo/webhook-duplicate.sh).
+
+```mermaid
+%% name: saga-webhook-retry
+sequenceDiagram
+  autonumber
+  actor C as Клиент
+  participant MP as MockPay (надворешен)
+  participant PY as payment
+  participant MQ as RabbitMQ
+  participant RS as reservation
+  C->>MP: картичка 4242…, Pay
+  MP-->>C: 303 кон successUrl
+  Note over MP: checkout.succeeded (id evt_1) оди во опашка за доставување
+  MP->>PY: POST /webhooks/mockpay
+  Note over PY: payment е недостапен
+  PY--xMP: грешка на врска / не-2xx
+  Note over MP: обид 1 неуспешен, чека 2 s
+  MP->>PY: повторен обид (ист evt_1, нов потпис)
+  PY--xMP: не-2xx
+  Note over MP: обид 2 неуспешен, чека 5 s (потоа 10, 30, 60 s… до 15 min)
+  Note over PY: payment повторно работи
+  MP->>PY: повторен обид (ист evt_1)
+  Note over PY: една трансакција: webhook_event(evt_1),<br/>payment SUCCEEDED, ledger SUCCEEDED, outbox payment.succeeded
+  PY-->>MP: 200 (по commit)
+  PY-)MQ: payment.succeeded
+  MQ-)RS: payment.succeeded
+  Note over RS: PENDING → CONFIRMED
+  MP->>PY: дупликат на evt_1 (контрола „испрати двапати“)
+  Note over PY: webhook_event веќе постои → 200 duplicate, без ефект
+  MP->>PY: застарен checkout.failed (createdAt порано), испратен по успехот
+  Note over PY: payment е SUCCEEDED → 200 ignored, без ефект
+```
+
+Контролата „надвор од редослед“ на MockPay го става застарениот `checkout.failed` во опашка дури откако
+`checkout.succeeded` е доставен (2xx), па секогаш стигнува втор; без тоа два истовремени повици би можеле да стигнат
+обратно и `payment` вистински би го откажал плаќањето.
 
 ### 7.4 Плаќањето не успее
 
@@ -1806,9 +1914,13 @@ sequenceDiagram
   RS-)MQ: reservation.expired
   MQ-)PY: reservation.expired
   Note over PY: payment PENDING → CANCELLED (checkout затворен)
-  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
-  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  MP->>PY: POST /webhooks/mockpay (checkout.succeeded, потпис)
+  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>provider_refund PENDING, статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
   PY-)MQ: payment.refunded
+  PY->>MP: RefundWorker: POST /v1/refunds (Idempotency-Key = provider_refund.id)
+  Note over PY: provider_refund SUBMITTED
+  MP->>PY: webhook refund.succeeded (~1 s)
+  Note over PY: provider_refund SUCCEEDED
 ```
 
 **Пат 2: webhook-от е обработен прв.** `payment` станува `SUCCEEDED` и објавува `payment.succeeded`; `reservation` е
@@ -1823,15 +1935,17 @@ sequenceDiagram
   participant MQ as RabbitMQ
   participant RS as reservation
   Note over RS: резервација EXPIRED
-  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  MP->>PY: POST /webhooks/mockpay (checkout.succeeded, потпис)
   Note over PY: payment PENDING → SUCCEEDED, ledger SUCCEEDED,<br/>outbox payment.succeeded
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: статусот е EXPIRED, нема промена,<br/>outbox payment.refund_requested (LATE_PAYMENT)
   RS-)MQ: payment.refund_requested
   MQ-)PY: payment.refund_requested
-  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>provider_refund PENDING, outbox payment.refunded (LATE_PAYMENT)
   PY-)MQ: payment.refunded
+  PY->>MP: RefundWorker: POST /v1/refunds, потоа webhook refund.succeeded
+  Note over PY: provider_refund SUBMITTED → SUCCEEDED
 ```
 
 | | Пат 1 | Пат 2 |
@@ -1869,7 +1983,7 @@ sequenceDiagram
 
 Враќањето е целосно (нема делумни враќања, и кога откажува давателот). Реализација: `reservation.cancelled` за
 `SUCCEEDED` плаќање → `REFUNDED` + ledger `REFUNDED` + `payment.refunded {reason: CANCELLED}` во иста трансакција;
-повторено откажување е без ефект. Тестови во [`payment.e2e-spec.ts`](../../apps/payment/test/payment.e2e-spec.ts):
+повторено откажување е без ефект. Во истата трансакција се вметнува `provider_refund`, а `RefundWorker` ги враќа парите кај провајдерот. Тестови во [`payment.e2e-spec.ts`](../../apps/payment/test/payment.e2e-spec.ts):
 `cancel of a paid booking (consumer or provider) refunds it in full` и `cancel of a paid booking delivered twice
 refunds once`.
 
@@ -2000,8 +2114,10 @@ stateDiagram-v2
 | Среќна патека | `CONFIRMED`, ledger `SUCCEEDED`, три настани со ист `correlationId`, три известувања | saga, outbox | [`happy-path.sh`](../../scripts/demo/happy-path.sh), [`smoke.sh`](../../scripts/smoke.sh) | PASS, ~3 s |
 | Плаќањето пропадна | `CANCELLED`, термин слободен | `payment.failed` | `paid-booking.spec.ts` (Decline), `PENDING -> CANCELLED by SYSTEM` во `saga.e2e-spec.ts` | Playwright зелен |
 | Не се плати | `EXPIRED`, `payment` `CANCELLED`, слотот пак слободен | sweeper, `reservation.expired` | [`expire.sh`](../../scripts/demo/expire.sh) | PASS, ~1,5 min |
-| Задоцнето плаќање (двата пата, 7.6) | пари вратени, `payment.refunded` (`LATE_PAYMENT`) | `payment.refund_requested` или ledger `SUCCEEDED` + `REFUNDED` | [`late-payment.sh`](../../scripts/demo/late-payment.sh) | PASS, ~2 min |
+| Задоцнето плаќање (двата пата, 7.6) | пари вратени, `payment.refunded` (`LATE_PAYMENT`), `provider_refund` `SUCCEEDED` | `payment.refund_requested` или ledger `SUCCEEDED` + `REFUNDED` | [`late-payment.sh`](../../scripts/demo/late-payment.sh) | PASS, ~2 min |
 | Откажување на платена | `REFUNDED` | `reservation.cancelled` | `payment.e2e-spec.ts` (7.7) | зелен |
+| Webhook доцни (payment е паднат) | MockPay повторува со backoff; по старт на `payment` резервацијата станува `CONFIRMED` | асинхрона доставa со повторни обиди | [`webhook-retry.sh`](../../scripts/demo/webhook-retry.sh) | PASS |
+| Дупликат и неподреден webhook | еден ред во `payment`, еден ledger ред; логот: `duplicate`, `ignored` | `webhook_event`, превод `ignored` | [`webhook-duplicate.sh`](../../scripts/demo/webhook-duplicate.sh) | PASS |
 | Дупликат порака | еден ефект | `processed_message` | [`duplicate-message.sh`](../../scripts/demo/duplicate-message.sh) | PASS, 4 бројачи исти пред и по |
 | Настан стигнува пред својот претходник | `payment` `CANCELLED` без checkout | `reservation_closure` (8.5) | `payment.e2e-spec.ts` | зелен |
 | `payment` е паднат | продолжува по рестарт; `reservation.held` чека во `payment.events` | durable queue | [`payment-down.sh`](../../scripts/demo/payment-down.sh) | PASS: `payment.events: 0 -> 1`, потоа 0, `CONFIRMED` |
@@ -2195,13 +2311,14 @@ key ја гледа пораката повторно (на пр. `notification`
 
 | Мерка | Опис |
 |---|---|
-| **Единствен влез** | само `gateway` (и `web`) се изложени кон прелистувачот; внатрешните сервиси не се дел од јавната површина. Исклучок: `payment` ја изложува MockPay checkout страницата и webhook-от |
+| **Единствен влез** | само `gateway` (и `web`) се изложени кон прелистувачот; внатрешните сервиси не се дел од јавната површина. Исклучок: `mockpay` (надворешен систем, `:3060`) ја изложува checkout страницата и dashboard-от, а `payment` го прима webhook-от од него |
 | **Сесии** | Better Auth (колачиња); `gateway` ја проверува секоја сесија преку `Auth.ValidateSession`; кеш 30 s само за позитивни резултати, бришење при одјава |
 | **Улоги** | `PROVIDER` / `CONSUMER` / `ADMIN`, проверка во `gateway` (како `RoleGuard` во монолитот) и повторно во сервисот сопственик |
 | **Граница на доверба** | внатрешните сервиси им веруваат на метаподатоците `x-actor-*` и `x-tenant-id` затоа што ги поставува само `gateway`. Тоа е свесен компромис: без mTLS/потпишани токени внатре. Мрежата на Compose не е изложена; ризикот е запишан во 15 |
 | **DB улоги** | секој сервис има `<svc>_app` (`NOSUPERUSER`, `NOBYPASSRLS`) за работа и посебна `<svc>_owner` само за миграции; `<svc>_app` не може да се поврзе со туѓа база; во production се одбива поврзување како `*_owner` или `postgres` |
 | **RLS** | `app.provider_id` по трансакција, `ENABLE` + `FORCE`; fail-closed. Единствени исклучоци се `SECURITY DEFINER` функции со фиксен `search_path` |
-| **Webhook** | HMAC-SHA256 врз суров body со тајна `MOCKPAY_WEBHOOK_SECRET`, споредба во константно време, дедупликација по `eventId`, проверка на износ и валута |
+| **Webhook** | `MockPay-Signature: t=…,v1=…` (HMAC-SHA256 врз `"<t>.<rawBody>"` со `MOCKPAY_WEBHOOK_SECRET`), толеранција 300 s, споредба во константно време, дедупликација по `id` на настанот, проверка на износ и валута |
+| **Повик кон провајдерот** | `Authorization: Bearer ${MOCKPAY_API_KEY}`, `Idempotency-Key` на секое создавање (сесија, враќање); MockPay нема пристап до бази и RabbitMQ |
 | **Rate limit** | `@nestjs/throttler` на `gateway`; Better Auth има свој лимитер во `auth` (меморија) |
 | **Валидација** | zod на `gateway` и повторно во сервисот (defence in depth) |
 | **Логови** | никогаш колачиња, `authorization`, лозинки или тела; pino redaction |
@@ -2242,6 +2359,7 @@ flowchart TB
       re["reservation (2 реплики)<br/>:3030 / 50053"]
       pa["payment :3040 / 50054"]
       no["notification :3050"]
+      mp["mockpay :3060<br/>(надворешен систем)"]
       pg[("postgres:16-alpine<br/>5433:5432<br/>volume pgdata")]
       mq[("rabbitmq:4-management<br/>5672, 15672<br/>volume rabbitdata")]
       mig["svc-migrate<br/>(еднократно, prisma migrate deploy)"]
@@ -2249,12 +2367,14 @@ flowchart TB
   end
   user["Прелистувач"] --> web
   user --> gw
-  user --> pa
+  user --> mp
   web --> gw
   gw --> au
   gw --> ca
   gw --> re
   gw --> pa
+  pa --> mp
+  mp --> pa
   re --> ca
   au --> ca
   au --> pg
@@ -2270,12 +2390,12 @@ flowchart TB
   mig --> pg
 ```
 
-- **Профили.** Инфраструктурата (`postgres`, `rabbitmq`) се стартува сама (`pnpm infra:up`); сервисите се под
+- **Профили.** Инфраструктурата (`postgres`, `rabbitmq`) се стартува сама (`pnpm infra:up`); сервисите (вклучително `mockpay`) се под
   профил `app` (`docker compose --profile app up`; кратка команда `pnpm stack:up`). Така програмер работи на еден сервис со `pnpm dev`, а останатото е во Compose.
 - **Миграции.** Секој сервис има еднократен `<svc>-migrate` контејнер (`restart: "no"`) со `<svc>_owner` улогата;
   сервисот чека `service_completed_successfully`.
 - **Редослед на стартување:** инфраструктура → миграции → `catalog` → `auth`, `reservation`, `payment` → `gateway` →
-  `web`. Спроведено со `depends_on` + health checks (`/health`, gRPC health, `pg_isready`,
+  `web`. `mockpay` нема `depends_on`, а `payment` не зависи од него при старт (повторува); `gateway` и `web` не зависат од него. Спроведено со `depends_on` + health checks (`/health`, gRPC health, `pg_isready`,
   `rabbitmq-diagnostics ping`).
 - **Контејнери.** Multi-stage `Dockerfile` на `node:24-alpine`, не-root корисник, `HEALTHCHECK` на `/health`.
 - **Конфигурација** исклучиво преку env променливи; `service-kit` ја валидира со zod при старт (брза грешка).
@@ -2432,7 +2552,7 @@ rd-rabbitmq-1   rabbitmq:4-management-alpine   "docker-entrypoint.s…"   rabbit
 
 И двата контејнера се `healthy` (health check: `pg_isready`, односно `rabbitmq-diagnostics -q ping`).
 
-Целиот систем (`pnpm stack:up`, снимено на 2026-11-09 од живиот стек): десет контејнери здрави, две реплики на
+Целиот систем (`pnpm stack:up`, снимено на 2026-11-09 од живиот стек): десет контејнери здрави (по D9a и `rd-mockpay-1` на порта 3060, вкупно единаесет), две реплики на
 `reservation` (еднократните `*-migrate` контејнери завршиле со код 0 и не се прикажани).
 
 ```text
@@ -2442,6 +2562,7 @@ rd-auth-1           auth           Up (healthy)             3010, 50051
 rd-catalog-1        catalog        Up (healthy)             3020, 50052
 rd-gateway-1        gateway        Up (healthy)             3000
 rd-notification-1   notification   Up (healthy)             3050
+rd-mockpay-1        mockpay        Up (healthy)             3060
 rd-payment-1        payment        Up (healthy)             3040, 50054
 rd-postgres-1       postgres       Up (healthy)             5433->5432
 rd-rabbitmq-1       rabbitmq       Up (healthy)             5672, 15672
@@ -2643,6 +2764,7 @@ reservation_owner super=false bypassrls=false
 | Sweeper под трансакциски (не сесиски) advisory lock | Prisma pool; 11.3 |
 | Запрен `catalog` дава `503`, `catalog` што виси дава `504` | во D6b запрен контејнер даваше `504` по 2 s; по D7a клиентот го разликува „connection refused“ (веднаш `503`) од рокот (`504`); 13 |
 | MockPay го враќа корисникот на `/me/reservations?paid=...` | таа е вистинската рута на веб-апликацијата |
+| MockPay е посебен сервис, а не дел од `payment` (D9a) | да се покаже вистинска надворешна интеграција: HTTP API со клуч, потпишан webhook со повторни обиди, `PaymentProvider` адаптер |
 | `LEDGER_COMPLETED` останува во `payment.proto` | никој не ја користи, но „само додавање“ забранува бришење; 5.3 |
 
 ### 14.2 Тестови и докази
@@ -2697,7 +2819,7 @@ CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)): `install`, `b
 - `gateway`, `auth`, `catalog`, `payment` и `notification` работат во по една инстанца; само `reservation` е
   докажано во повеќе реплики.
 - Мерењата во 6.4 и 6.5 се од една машина (WSL2), без паралелен товар; служат за ред на големина, не за капацитет.
-- MockPay нема вистинска наплата ни PCI опсег; износите се во `EUR`/`MKD`, без конверзија и без делумни враќања.
+- MockPay нема вистинска наплата ни PCI опсег; состојбата му е во меморија (рестарт ги губи отворените сесии, а враќање за изгубена сесија завршува `FAILED`); износите се во `EUR`/`MKD`, без конверзија и без делумни враќања.
 - Евентуалната конзистентност е видлива: кратко `PENDING` по плаќање, до 2 s UI опрашување (8.5, 9.4).
 
 ### 15.2 Идна работа
@@ -2706,7 +2828,7 @@ CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)): `install`, `b
 |---|---|---|
 | **Read model на `catalog` во `reservation`** (потрошува `catalog.*` настани) | ја отстранува синхроната зависност и ја зголемува достапноста на резервирањето (6.5 покажува колку чини повикот); опашката `catalog.events` веќе е создадена | `catalog` мора да објавува настани (outbox веќе постои); ново ниво на евентуална конзистентност на правилата |
 | **Consul** (или Eureka) наместо Compose DNS | вистинско откривање, health-aware рутирање, повеќе хостови | дополнителна компонента; клиентите на `createGrpcClient` би добивале адреси од registry; 11.1 |
-| **Stripe test режим** зад истиот интерфејс | вистински checkout и потпишан webhook | MockPay веќе ја има истата форма (checkout + HMAC webhook); потребен е нов адаптер и тајни |
+| **Stripe test режим** зад истиот интерфејс | вистински checkout и потпишан webhook | интерфејсот `PaymentProvider` и потписот на webhook-от во MockPay веќе ја имаат истата форма; потребен е нов адаптер (`case 'stripe'`), повик до `expireCheckout` по истекување и тајни |
 | **Outbox преку CDC / Debezium** наместо polling релеј | помала латенција и нула polling, настаните се читаат од WAL | дополнителна инфраструктура (Kafka Connect); polling релејот е едноставен и доволен (≤ 1 s) |
 | **Kafka наместо RabbitMQ** (или покрај него) | replay и аналитика врз историја на настани | цена на кластер и сопствен retry/DLQ; споредба во 12.2 |
 | **Redis за rate limit и кеш на сесии** | глобални лимити со повеќе реплики на `gateway` | уште една компонента |
@@ -2755,9 +2877,11 @@ CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)): `install`, `b
 | **`reservation_closure`** | Табела во `payment` што памти дека резервација е `EXPIRED`/`CANCELLED` кога настанот стигнал пред плаќањето |
 | **Задоцнето плаќање** | Успешна уплата што стигнува откако резервацијата истекла или се откажала; завршува со враќање на пари |
 | **Граница на доверба** | Местото до кое се проверува идентитетот (`gateway`); внатре се верува на метаподатоците |
-| **Webhook** | HTTP повик од платежниот провајдер (MockPay) до `payment` со исходот на плаќањето |
+| **Webhook** | HTTP повик од платежниот провајдер (MockPay) до `payment` со исходот на плаќањето; се повторува додека не добие 2xx |
 | **Read model** | Локална копија на туѓи податоци, полнета од настани (идна опција за `reservation`) |
 | **HMAC** | Криптографски потпис врз порака со заедничка тајна (webhook) |
-| **MockPay** | Симулиран платежен провајдер внатре во `payment` |
+| **MockPay** | Симулиран платежен провајдер: посебен сервис (`apps/mockpay`, `:3060`) |
+| **Provider adapter** | Интерфејс `PaymentProvider` во `payment` преку кој се зборува со провајдерот |
+| **Refund outbox** | Табела `provider_refund`: враќање што се запишува со ledger-от и се испраќа до провајдерот од работник |
 | **Sweeper** | Периодична задача во `reservation` што ги истекува задржувањата и ги завршува резервациите |
 | **Discovery** | Начин сервисите да се најдат меѓусебно (тука Docker DNS) |

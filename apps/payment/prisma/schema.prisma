@@ -35,6 +35,15 @@ enum Currency {
   @@schema("payment")
 }
 
+enum RefundStatus {
+  PENDING
+  SUBMITTED
+  SUCCEEDED
+  FAILED
+
+  @@schema("payment")
+}
+
 enum ClosureStatus {
   EXPIRED
   CANCELLED
@@ -47,8 +56,17 @@ model Payment {
   providerId    String        @map("provider_id")
   reservationId String        @unique @map("reservation_id")
   consumerId    String        @map("consumer_id")
-  /// = payment_service_ref of the monolith; null for a payment created already CANCELLED (no checkout).
+  /// Legacy (MockPay inside this service); old rows only. New payments use providerSessionId.
   checkoutRef   String?       @unique @map("checkout_ref")
+  /// 'mockpay' | 'stripe'; set when the payment is created.
+  provider          String?   @map("provider")
+  /// The provider's checkout session; null until the checkout worker created it.
+  providerSessionId String?   @unique @map("provider_session_id")
+  checkoutUrl       String?   @map("checkout_url")
+  providerPaymentId String?   @map("provider_payment_id")
+  checkoutAttempts  Int       @default(0) @map("checkout_attempts")
+  checkoutNextAt    DateTime  @default(now()) @map("checkout_next_at") @db.Timestamptz(6)
+  checkoutLastError String?   @map("checkout_last_error")
   amount        Decimal       @db.Decimal(12, 2)
   feeAmount     Decimal       @default(0) @map("fee_amount") @db.Decimal(12, 2)
   currency      Currency
@@ -59,7 +77,8 @@ model Payment {
   createdAt     DateTime      @default(now()) @map("created_at") @db.Timestamptz(6)
   updatedAt     DateTime      @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
 
-  ledgers Ledger[]
+  ledgers         Ledger[]
+  providerRefunds ProviderRefund[]
 
   @@unique([providerId, id])
   @@index([providerId])
@@ -86,6 +105,27 @@ model Ledger {
   @@index([providerId, createdAt])
   @@index([paymentId])
   @@map("ledger")
+  @@schema("payment")
+}
+
+/// Outbox for refunds at the provider: inserted with every REFUNDED ledger row, submitted by the refund worker.
+model ProviderRefund {
+  id               String       @id
+  providerId       String       @map("provider_id")
+  paymentId        String       @unique @map("payment_id")
+  amount           Decimal      @db.Decimal(12, 2)
+  currency         Currency
+  status           RefundStatus @default(PENDING)
+  providerRefundId String?      @unique @map("provider_refund_id")
+  attempts         Int          @default(0)
+  nextAttemptAt    DateTime     @default(now()) @map("next_attempt_at") @db.Timestamptz(6)
+  lastError        String?      @map("last_error")
+  createdAt        DateTime     @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime     @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  payment Payment @relation(fields: [providerId, paymentId], references: [providerId, id], onDelete: NoAction)
+
+  @@map("provider_refund")
   @@schema("payment")
 }
 

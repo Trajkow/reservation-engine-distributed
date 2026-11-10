@@ -163,13 +163,18 @@ export class ProviderService implements OnModuleDestroy {
 
     s.status = 'succeeded';
     s.paymentId = newId('pi');
-    const event = this.emit('checkout.succeeded', this.checkoutData(s), {delayMs});
+    const successData = this.checkoutData(s);
+    const created = new Date().toISOString();
+    // The stale failure (created before the success) is queued only after the success was delivered (2xx), so
+    // it always arrives second, also when the first attempts fail and are retried.
+    const onDelivered = options.outOfOrder
+      ? () => {
+          const stale = {...successData, paymentId: null, failureCode: 'card_declined'};
+          this.emit('checkout.failed', stale, {createdAt: new Date(Date.parse(created) - 60_000).toISOString()});
+        }
+      : undefined;
+    const event = this.emit('checkout.succeeded', successData, {delayMs, createdAt: created, onDelivered});
     if (options.duplicate) this.deliveries.enqueue(event, delayMs);
-    if (options.outOfOrder) {
-      // A stale failure, created before the success, arriving right after it.
-      const stale = {...this.checkoutData(s), paymentId: null, failureCode: 'card_declined'};
-      this.emit('checkout.failed', stale, {delayMs, createdAt: new Date(Date.parse(event.createdAt) - 60_000).toISOString()});
-    }
     return {outcome: 'succeeded', eventId: event.id, redirectTo: s.successUrl};
   }
 
@@ -235,9 +240,9 @@ export class ProviderService implements OnModuleDestroy {
     };
   }
 
-  private emit(type: WebhookType, data: Record<string, unknown>, opts: {delayMs?: number; createdAt?: string} = {}): WebhookEvent {
+  private emit(type: WebhookType, data: Record<string, unknown>, opts: {delayMs?: number; createdAt?: string; onDelivered?: (() => void) | undefined} = {}): WebhookEvent {
     const event: WebhookEvent = {id: newId('evt'), type, createdAt: opts.createdAt ?? new Date().toISOString(), data};
-    this.deliveries.enqueue(event, opts.delayMs ?? 0);
+    this.deliveries.enqueue(event, opts.delayMs ?? 0, opts.onDelivered);
     return event;
   }
 }

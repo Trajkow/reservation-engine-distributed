@@ -21,7 +21,7 @@ say "reservation $RES EXPIRED"
 sleep 3
 
 step "pay now, too late (MockPay does not know the hold is over)"
-mockpay "$CHECKOUT" pay
+say "MockPay: $(mockpay "$CHECKOUT" pay)"
 
 step "wait for payment.refunded {LATE_PAYMENT}"
 REFUND=""
@@ -40,6 +40,17 @@ LED="$(psql_q payment_db "SELECT string_agg(DISTINCT status::text, ',' ORDER BY 
 case ",$LED," in *,REFUNDED,*) ;; *) fail "no REFUNDED ledger row ('$LED')" ;; esac
 case ",$LED," in *,SUCCEEDED,*) ;; *) fail "no SUCCEEDED ledger row ('$LED')" ;; esac
 
+step "refund outbox: provider_refund goes SUBMITTED -> SUCCEEDED (refund worker -> MockPay -> refund.succeeded webhook)"
+RSTATUS=""
+for _ in $(seq 1 40); do
+  RSTATUS="$(psql_q payment_db "SELECT r.status FROM payment.provider_refund r JOIN payment.payment p ON p.id = r.payment_id WHERE p.reservation_id = '$RES'")"
+  [ "$RSTATUS" = SUCCEEDED ] && break
+  sleep 1
+done
+say "provider_refund status: ${RSTATUS:-none}"
+[ "$RSTATUS" = SUCCEEDED ] || fail "provider_refund is '${RSTATUS:-missing}', expected SUCCEEDED"
+say "MockPay refunds for the session: $(mockpay_session_json "$CHECKOUT" | jq -c '[.refunds[]? | {id, amount, status}]')"
+
 PSTATUS="$(psql_q payment_db "SELECT status FROM payment.payment WHERE reservation_id = '$RES'")"
 case "$PSTATUS" in
   CANCELLED) say "payment status CANCELLED: the expiry was processed first (the usual order)" ;;
@@ -49,4 +60,4 @@ esac
 [ "$(reservation_status "$RES")" = EXPIRED ] || fail "reservation must stay EXPIRED"
 wait_notifications "$RES" 3 30
 say "notifications: $(psql_q notification_db "SELECT string_agg(type, ', ' ORDER BY created_at) FROM notification.notification WHERE reservation_id = '$RES'")"
-pass "late payment refunded (payment $PSTATUS, ledger $LED), reservation still EXPIRED ($RES)"
+pass "late payment refunded (payment $PSTATUS, ledger $LED, provider_refund $RSTATUS), reservation still EXPIRED ($RES)"

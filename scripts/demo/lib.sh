@@ -171,23 +171,49 @@ wait_status() {
   fail "reservation $id is ${got:-unknown}, expected $want after ${max}s"
 }
 
-# wait_payment <reservation-id> -> prints the payment JSON once the saga created it
+# wait_payment <reservation-id> -> prints the payment JSON once the saga created the payment AND the checkout worker
+# stored the MockPay checkout url (payment is created on reservation.held, the session about a second later)
 wait_payment() {
   local id="$1" code
-  for _ in $(seq 1 40); do
+  for _ in $(seq 1 60); do
     code="$(curl -s -o "$TMP/pay.json" -w '%{http_code}' -b "$CJAR" "$BASE/api/reservations/$id/payment")"
-    if [ "$code" = 200 ]; then cat "$TMP/pay.json"; return 0; fi
+    if [ "$code" = 200 ] && [ -n "$(jq -r '.checkoutUrl // empty' "$TMP/pay.json")" ]; then cat "$TMP/pay.json"; return 0; fi
     sleep 1
   done
-  fail "no payment for reservation $id"
+  fail "no payment with a checkout url for reservation $id"
 }
 
-# mockpay <checkout-url> pay|decline -> asserts the 303 redirect
+# ---- MockPay (separate provider service, http://localhost:3060)
+
+MOCKPAY_CARD_OK="4242424242424242"
+MOCKPAY_CARD_DECLINE="4000000000000002"
+
+# mockpay_session <checkout-url> -> session id (last path segment of .../checkout/cs_...)
+mockpay_session() { echo "${1##*/}"; }
+
+# mockpay_base <checkout-url> -> http://host:port of MockPay
+mockpay_base() { echo "${1%/checkout/*}"; }
+
+# mockpay <checkout-url> pay|decline [extra options as JSON, e.g. '{"duplicate":true}'] -> prints the outcome JSON
+# Pays like the card form would, through MockPay's demo API (4242... pays, 4000 0000 0000 0002 is declined).
 mockpay() {
-  local code
-  code="$(curl -s -o /dev/null -w '%{http_code}' -X POST "$1/$2")"
-  [ "$code" = 303 ] || fail "MockPay $2 returned $code (expected 303)"
+  local url="$1" action="$2" extra="${3:-}" card out code
+  [ -n "$extra" ] || extra='{}'
+  case "$action" in
+    pay) card="$MOCKPAY_CARD_OK" ;;
+    decline) card="$MOCKPAY_CARD_DECLINE" ;;
+    *) fail "mockpay: unknown action $action" ;;
+  esac
+  out="$TMP/mockpay.json"
+  code="$(curl -s -o "$out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    --data "$(jq -cn --arg card "$card" --argjson extra "$extra" '{card: $card} + $extra')" \
+    "$(mockpay_base "$url")/demo/sessions/$(mockpay_session "$url")/pay")"
+  [ "$code" = 200 ] || [ "$code" = 201 ] || fail "MockPay $action returned $code: $(cat "$out")"
+  cat "$out"
 }
+
+# mockpay_session_json <checkout-url> -> the session with its webhook deliveries (MockPay demo API)
+mockpay_session_json() { curl -s "$(mockpay_base "$1")/demo/sessions/$(mockpay_session "$1")"; }
 
 # ---- infrastructure helpers
 

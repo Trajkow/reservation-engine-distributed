@@ -22,6 +22,7 @@ export type Delivery = {
   nextAttemptAt: string | null;
   /** Epoch ms the first attempt is due; the retry window is measured from here. */
   startedAtMs: number;
+  onDelivered?: (() => void) | undefined;
 };
 
 /** In-memory webhook delivery queue: signed POSTs, retries with backoff, every attempt recorded. */
@@ -34,7 +35,8 @@ export class DeliveryService implements OnModuleDestroy {
 
   constructor(@Inject(CONFIG) private readonly config: Config) {}
 
-  enqueue(event: WebhookEvent, delayMs = 0): Delivery {
+  /** `onDelivered` runs once, after the first 2xx answer of this delivery. */
+  enqueue(event: WebhookEvent, delayMs = 0, onDelivered?: () => void): Delivery {
     const sessionId = typeof event.data.sessionId === 'string' ? event.data.sessionId : null;
     const delivery: Delivery = {
       deliveryId: ++this.seq,
@@ -46,6 +48,7 @@ export class DeliveryService implements OnModuleDestroy {
       attempts: [],
       nextAttemptAt: new Date(Date.now() + delayMs).toISOString(),
       startedAtMs: Date.now() + delayMs,
+      onDelivered,
     };
     this.deliveries.push(delivery);
     this.schedule(delivery, delayMs);
@@ -99,6 +102,9 @@ export class DeliveryService implements OnModuleDestroy {
     if (statusCode !== null && statusCode >= 200 && statusCode < 300) {
       d.status = 'delivered';
       d.nextAttemptAt = null;
+      const hook = d.onDelivered;
+      d.onDelivered = undefined;
+      hook?.();
       return;
     }
     const delay = backoffSeconds(d.attempts.length) * 1000 * this.config.MOCKPAY_BACKOFF_SCALE;

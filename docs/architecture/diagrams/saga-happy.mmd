@@ -6,7 +6,7 @@ sequenceDiagram
   participant CT as catalog
   participant MQ as RabbitMQ
   participant PY as payment
-  participant MP as MockPay
+  participant MP as MockPay (надворешен)
   C->>GW: POST /api/providers/:slug/reservations (Idempotency-Key)
   GW->>CT: GetProviderBySlug(slug)
   GW->>RS: CreateReservation (gRPC, метаподатоци)
@@ -17,16 +17,20 @@ sequenceDiagram
   GW-->>C: 201 резервација (PENDING)
   RS-)MQ: reservation.held (outbox relay)
   MQ-)PY: reservation.held
-  Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount)
+  Note over PY: payment PENDING + ledger PENDING<br/>(platform_fee = feeAmount), без checkout
+  PY->>MP: CheckoutWorker: POST /v1/checkout/sessions (Idempotency-Key = payment.id)
+  MP-->>PY: session id + url
+  Note over PY: checkout_url се запишува
   C->>GW: GET /api/reservations/:id/payment
   GW->>RS: GetReservation(id)
   RS-->>GW: Reservation (provider_id, проверена сопственост)
   GW->>PY: GetPaymentForReservation (x-tenant-id = provider_id)
   PY-->>GW: Payment (checkout_url)
   GW-->>C: 200 checkout_url
-  C->>MP: отвора checkout, клик Pay
-  MP->>PY: POST /webhooks/mockpay (HMAC)
+  C->>MP: отвора checkout, картичка 4242…, Pay
+  MP->>PY: POST /webhooks/mockpay (MockPay-Signature)
   Note over PY: Една трансакција: payment SUCCEEDED,<br/>ledger SUCCEEDED, outbox payment.succeeded
+  PY-->>MP: 200
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: PENDING → CONFIRMED + outbox reservation.confirmed
