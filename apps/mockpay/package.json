@@ -1,0 +1,29 @@
+{
+  "name": "@rd/mockpay",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "nest start --watch --exec \"node --env-file=.env\"",
+    "build": "nest build",
+    "start": "node dist/main.js",
+    "lint": "oxlint src test",
+    "test": "vitest run --passWithNoTests",
+    "test:e2e": "vitest run --config vitest.config.e2e.ts --passWithNoTests"
+  },
+  "dependencies": {
+    "@nestjs/common": "^12.4.0",
+    "@nestjs/core": "^12.4.0",
+    "@nestjs/platform-express": "^12.4.0",
+    "reflect-metadata": "^0.2.2",
+    "rxjs": "^7.8.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "^12.0.0",
+    "@nestjs/testing": "^12.0.1",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.2"
+  }
+}
