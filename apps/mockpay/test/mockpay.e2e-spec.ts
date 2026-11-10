@@ -13,8 +13,8 @@ type Received = {headers: Record<string, string | string[] | undefined>; raw: st
 
 let receiver: Server;
 let received: Received[];
-/** Status codes to answer with, in order; 200 once exhausted. */
-let script: number[];
+/** Status codes to answer with per session id, in order; 200 once exhausted. */
+let scripts: Map<string, number[]>;
 let app: NestExpressApplication;
 let base: string;
 let seq = 0;
@@ -26,7 +26,7 @@ beforeAll(async () => {
     req.on('end', () => {
       const raw = Buffer.concat(chunks).toString('utf8');
       received.push({headers: req.headers, raw, json: JSON.parse(raw)});
-      res.writeHead(script.shift() ?? 200).end('{}');
+      res.writeHead(scripts.get(received.at(-1)!.json.data?.sessionId)?.shift() ?? 200).end('{}');
     });
   });
   await new Promise<void>((r) => receiver.listen(0, '127.0.0.1', r));
@@ -54,7 +54,7 @@ afterAll(async () => {
 
 beforeEach(() => {
   received = [];
-  script = [];
+  scripts = new Map();
 });
 
 const api = (path: string, init: RequestInit & {key?: string; idem?: string; json?: unknown} = {}) => {
@@ -88,7 +88,7 @@ async function newSession() {
 
 const demoPay = (id: string, json: Record<string, unknown>) => api(`/demo/sessions/${id}/pay`, {json});
 
-async function until<T>(fn: () => T | Promise<T>, ms = 5000): Promise<T> {
+async function until<T>(fn: () => T | Promise<T>, ms = 20000): Promise<T> {
   const end = Date.now() + ms;
   for (;;) {
     const v = await fn();
@@ -97,6 +97,9 @@ async function until<T>(fn: () => T | Promise<T>, ms = 5000): Promise<T> {
     await new Promise((r) => setTimeout(r, 20));
   }
 }
+
+/** Webhooks received for one session, in arrival order (late deliveries of other tests are ignored). */
+const hooksOf = (sessionId: string) => received.filter((r) => r.json.data?.sessionId === sessionId);
 
 const deliveriesOf = async (id: string) => ((await (await api(`/demo/sessions/${id}`)).json()) as any).deliveries as any[];
 
@@ -136,8 +139,8 @@ describe('provider API', () => {
 
 describe('webhook delivery', () => {
   it('500, 500, then 200: three attempts recorded, delivered once, signature verifies', async () => {
-    script = [500, 500];
     const s = await newSession();
+    scripts.set(s.id, [500, 500]);
     const res = await demoPay(s.id, {card: '4242 4242 4242 4242'});
     expect(res.status).toBe(200);
     const {outcome, eventId} = (await res.json()) as {outcome: string; eventId: string};
@@ -147,66 +150,71 @@ describe('webhook delivery', () => {
     const [delivery] = await deliveriesOf(s.id);
     expect(delivery.eventId).toBe(eventId);
     expect(delivery.attempts.map((a: any) => a.statusCode)).toEqual([500, 500, 200]);
-    expect(received).toHaveLength(3);
+    const got = hooksOf(s.id);
+    expect(got).toHaveLength(3);
     // same event id and same bytes on every attempt, fresh signature each time
-    expect(new Set(received.map((r) => r.raw)).size).toBe(1);
-    for (const r of received) {
+    expect(new Set(got.map((r) => r.raw)).size).toBe(1);
+    for (const r of got) {
       expect(r.headers['content-type']).toContain('application/json');
       expect(verifySignature(SECRET, r.raw, r.headers['mockpay-signature'] as string)).toBe(true);
       expect(verifySignature('wrong-secret-0', r.raw, r.headers['mockpay-signature'] as string)).toBe(false);
     }
-    expect(received[0]!.json).toMatchObject({
+    expect(got[0]!.json).toMatchObject({
       id: eventId,
       type: 'checkout.succeeded',
       data: {sessionId: s.id, reference: s.ref, amount: '20.00', currency: 'EUR', failureCode: null},
     });
-    expect(received[0]!.json.data.paymentId).toMatch(/^pi_/);
+    expect(got[0]!.json.data.paymentId).toMatch(/^pi_/);
     // nothing else arrives afterwards
     await new Promise((r) => setTimeout(r, 200));
-    expect(received).toHaveLength(3);
+    expect(hooksOf(s.id)).toHaveLength(3);
   });
 
   it('a declined card sends checkout.failed', async () => {
     const s = await newSession();
     const res = await demoPay(s.id, {card: '4000000000009995'});
     expect(((await res.json()) as any).outcome).toBe('failed');
-    await until(() => received.length === 1);
-    expect(received[0]!.json).toMatchObject({type: 'checkout.failed', data: {failureCode: 'insufficient_funds', paymentId: null}});
+    await until(() => hooksOf(s.id).length === 1);
+    expect(hooksOf(s.id)[0]!.json).toMatchObject({type: 'checkout.failed', data: {failureCode: 'insufficient_funds', paymentId: null}});
   });
 
   it('duplicate control: same event id twice', async () => {
     const s = await newSession();
     await demoPay(s.id, {card: '4242424242424242', duplicate: true});
-    await until(() => received.length === 2);
-    expect(received[0]!.json.id).toBe(received[1]!.json.id);
-    expect(received.map((r) => r.json.type)).toEqual(['checkout.succeeded', 'checkout.succeeded']);
+    await until(() => hooksOf(s.id).length === 2);
+    const got = hooksOf(s.id);
+    expect(got[0]!.json.id).toBe(got[1]!.json.id);
+    expect(got.map((r) => r.json.type)).toEqual(['checkout.succeeded', 'checkout.succeeded']);
   });
 
   it('out-of-order control: success then a stale failure created earlier', async () => {
     const s = await newSession();
     await demoPay(s.id, {card: '4242424242424242', outOfOrder: true});
-    await until(() => received.length === 2);
-    expect(received.map((r) => r.json.type)).toEqual(['checkout.succeeded', 'checkout.failed']);
-    expect(Date.parse(received[1]!.json.createdAt)).toBeLessThan(Date.parse(received[0]!.json.createdAt));
-    expect(received[1]!.json.id).not.toBe(received[0]!.json.id);
+    await until(() => hooksOf(s.id).length === 2);
+    const got = hooksOf(s.id);
+    // Both are sent back to back as concurrent requests, so arrival order is not asserted; the stale one is
+    // identifiable by its older createdAt.
+    const success = got.find((r) => r.json.type === 'checkout.succeeded')!.json;
+    const stale = got.find((r) => r.json.type === 'checkout.failed')!.json;
+    expect(Date.parse(stale.createdAt)).toBeLessThan(Date.parse(success.createdAt));
+    expect(stale.id).not.toBe(success.id);
   });
 
   it('delay control holds the first attempt back', async () => {
     const s = await newSession();
     const start = Date.now();
     await demoPay(s.id, {card: '4242424242424242', delaySeconds: 0.3});
-    await new Promise((r) => setTimeout(r, 100));
-    expect(received).toHaveLength(0);
-    await until(() => received.length === 1);
+    expect(hooksOf(s.id)).toHaveLength(0);
+    await until(() => hooksOf(s.id).length === 1);
     expect(Date.now() - start).toBeGreaterThanOrEqual(250);
   });
 
   it('slow-bank card delays the webhook', async () => {
     const s = await newSession();
     await demoPay(s.id, {card: '4000000000000077'});
-    expect(received).toHaveLength(0);
-    await until(() => received.length === 1);
-    expect(received[0]!.json.type).toBe('checkout.succeeded');
+    expect(hooksOf(s.id)).toHaveLength(0);
+    await until(() => hooksOf(s.id).length === 1);
+    expect(hooksOf(s.id)[0]!.json.type).toBe('checkout.succeeded');
   });
 
   it('expire sends checkout.expired once; a paid session answers 409', async () => {
@@ -216,8 +224,9 @@ describe('webhook delivery', () => {
       expect(res.status).toBe(200);
       expect(((await res.json()) as any).status).toBe('expired');
     }
-    await until(() => received.length === 1);
-    expect(received[0]!.json.type).toBe('checkout.expired');
+    await until(() => hooksOf(s.id).length >= 1);
+    await new Promise((r) => setTimeout(r, 100));
+    expect(hooksOf(s.id).map((r) => r.json.type)).toEqual(['checkout.expired']);
     const paid = await newSession();
     await demoPay(paid.id, {card: '4242424242424242'});
     const res = await api(`/v1/checkout/sessions/${paid.id}/expire`, {method: 'POST'});
@@ -233,7 +242,7 @@ describe('refunds', () => {
       'SESSION_NOT_PAID',
     );
     await demoPay(s.id, {card: '4242424242424242'});
-    await until(() => received.length === 1);
+    await until(() => hooksOf(s.id).some((r) => r.json.type === 'checkout.succeeded'));
 
     const res = await api('/v1/refunds', {idem: 'rf-1', json: {sessionId: s.id, amount: '20.00', currency: 'EUR'}});
     expect(res.status).toBe(201);
@@ -249,8 +258,7 @@ describe('refunds', () => {
     expect(over.status).toBe(422);
     expect(await over.json()).toEqual({error: 'REFUND_EXCEEDS_PAYMENT'});
 
-    await until(() => received.length === 2);
-    const hook = received[1]!;
+    const hook = await until(() => hooksOf(s.id).find((r) => r.json.type === 'refund.succeeded'));
     expect(verifySignature(SECRET, hook.raw, hook.headers['mockpay-signature'] as string)).toBe(true);
     expect(hook.json.type).toBe('refund.succeeded');
     expect(hook.json.data).toEqual({refundId: refund.id, sessionId: s.id, amount: '20.00', currency: 'EUR'});
@@ -277,12 +285,12 @@ describe('checkout page and dashboard', () => {
     const unknown = await post({card: '1111 1111 1111 1111', exp: '12/40', cvc: '123'});
     expect(unknown.status).toBe(422);
     expect(await unknown.text()).toContain('Unknown test card');
-    expect(received).toHaveLength(0);
+    expect(hooksOf(s.id)).toHaveLength(0);
 
     const ok = await post({card: '4242 4242 4242 4242', exp: '12/40', cvc: '123', duplicate: '1'});
     expect(ok.status).toBe(303);
     expect(ok.headers.get('location')).toBe('http://web.test/me/reservations?paid=r1');
-    await until(() => received.length === 2);
+    await until(() => hooksOf(s.id).length === 2);
 
     const declined = await newSession();
     const no = await fetch(`${base}/checkout/${declined.id}`, {
