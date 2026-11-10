@@ -47,7 +47,10 @@ export class WebhookService {
         event.kind,
         providerId,
       );
-      if (inserted === 0) return 'duplicate';
+      if (inserted === 0) {
+        this.log.log(`webhook ${event.eventId} (${event.kind}) duplicate: already processed`);
+        return 'duplicate';
+      }
 
       const found = await tx.payment.findUnique({where: {providerSessionId: event.sessionId}});
       if (!found) throw new AppError('NOT_FOUND', 'Unknown checkout session');
