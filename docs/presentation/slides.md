@@ -67,7 +67,8 @@ title: Дистрибуиран систем за онлајн резервац�
 | `auth` | Better Auth, улоги, onboarding | `auth_db` |
 | `catalog` | даватели, услуги, распоред, провизија | `catalog_db` |
 | `reservation` | слотови, резервации, sweeper, оценки | `reservation_db` |
-| `payment` | плаќање, MockPay, ledger само за додавање | `payment_db` |
+| `payment` | плаќање, адаптер кон провајдер, ledger само за додавање, outbox за враќања | `payment_db` |
+| `mockpay` | надворешен платежен провајдер (симулиран, во меморија) | нема |
 | `notification` | известувања (чист потрошувач) | `notification_db` |
 
 - RLS по `provider_id` (fail-closed), `NOSUPERUSER`/`NOBYPASSRLS` улоги за работа.
@@ -96,15 +97,16 @@ title: Дистрибуиран систем за онлајн резервац�
 ## 5. Saga за резервација со плаќање (хореографија)
 
 ```text
- Клиент ─► reservation: PENDING (hold, expires_at) ──reservation.held──► payment: checkout
- Клиент ─► MockPay: Pay ─webhook (HMAC)─► payment: SUCCEEDED ──payment.succeeded──► reservation: CONFIRMED
-                               Decline ─► payment.failed ───────────────────────► reservation: CANCELLED
+ Клиент ─► reservation: PENDING (hold, expires_at) ──reservation.held──► payment: PENDING ─(работник)─► MockPay: сесија
+ Клиент ─► MockPay (:3060): картичка 4242… ─webhook (потпис, повторни обиди)─► payment: SUCCEEDED ──payment.succeeded──► reservation: CONFIRMED
+                картичка 4000…0002 ─► payment.failed ───────────────────────► reservation: CANCELLED
                  нема плаќање ─► sweeper ─► EXPIRED ──reservation.expired──► payment: CANCELLED
 ```
 
 - Нема централен координатор: секој сервис реагира на настани и објавува свои.
 - Компензации: откажување, истекување, **враќање на пари** (3 патеки: задоцнето плаќање во два редоследи + откажување на платена).
-- Доказ: `scripts/demo/happy-path.sh`, `expire.sh`, `late-payment.sh`; дијаграми 7.3 до 7.7.
+- MockPay е надворешен систем: webhook-от се повторува додека `payment` не одговори 2xx, а дупликат и застарен настан се одбиваат (`webhook-retry.sh`, `webhook-duplicate.sh`). Враќањата одат преку outbox (`provider_refund`).
+- Доказ: `scripts/demo/happy-path.sh`, `expire.sh`, `late-payment.sh`, `webhook-*.sh`; дијаграми 7.3 до 7.7.
 
 <!-- Хореографија наспроти оркестрација: 7.2. -->
 

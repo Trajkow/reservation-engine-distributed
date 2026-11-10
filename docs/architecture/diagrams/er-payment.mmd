@@ -1,5 +1,6 @@
 erDiagram
   PAYMENT ||--o{ LEDGER : "append only entries"
+  PAYMENT ||--o| PROVIDER_REFUND : "refund outbox"
   PAYMENT {
     uuid id PK
     string provider_id
@@ -10,7 +11,12 @@ erDiagram
     decimal fee_amount "snapshot"
     string status "PENDING, SUCCEEDED, FAILED, CANCELLED, REFUNDED"
     timestamptz expires_at
-    string checkout_ref UK "= payment_service_ref, NULL ако нема checkout"
+    string provider "mockpay"
+    string provider_session_id UK "NULL додека работникот не создаде сесија"
+    string checkout_url
+    string provider_payment_id
+    int checkout_attempts
+    timestamptz checkout_next_at "backoff и закуп"
     uuid correlation_id "од reservation.held"
   }
   LEDGER {
@@ -24,6 +30,18 @@ erDiagram
     decimal service_cost "amount minus platform_fee"
     string currency
     string status "PENDING, SUCCEEDED, FAILED, REFUNDED"
+  }
+  PROVIDER_REFUND {
+    uuid id PK "= Idempotency-Key кон провајдерот"
+    string provider_id
+    uuid payment_id FK "unique, враќањата се целосни"
+    decimal amount
+    string currency
+    string status "PENDING, SUBMITTED, SUCCEEDED, FAILED"
+    string provider_refund_id
+    int attempts
+    timestamptz next_attempt_at
+    string last_error
   }
   WEBHOOK_EVENT {
     string event_id PK "dedupe of provider webhooks"

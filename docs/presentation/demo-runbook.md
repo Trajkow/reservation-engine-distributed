@@ -24,8 +24,8 @@ scripts/smoke.sh http://localhost:3000       # завршува со SMOKE OK (2
 scripts/dlq.sh list payment                  # 0 пораки во DLQ на здрав стек
 ```
 
-Отвори во прелистувач: RabbitMQ UI `http://127.0.0.1:15672` (`rd` / `rd`, табови Exchanges и Queues), и апликацијата
-`http://localhost:3001`.
+Отвори во прелистувач: RabbitMQ UI `http://127.0.0.1:15672` (`rd` / `rd`, табови Exchanges и Queues), апликацијата
+`http://localhost:3001` и **MockPay dashboard** `http://localhost:3060/dashboard` (MockPay е посебен сервис, порта 3060).
 
 **Лимити што треба да се знаат:** најави/регистрации 10 по час по IP (скриптите користат кеширани сметки во
 `/tmp/rd-demo`, па не ги трошат), резервации 10 по минута по сметка (`race.sh` сам чека чист прозорец).
@@ -57,7 +57,8 @@ bash scripts/demo/happy-path.sh 2>&1 | tee /tmp/rd-demo-out/happy-path.txt
 docker compose -p rd -f infra/docker-compose.yml --profile app ps
 ```
 
-Кажи: 5 сервиси + `web`, `postgres`, `rabbitmq`, `notification`; **две реплики** на `reservation`. Во RabbitMQ UI
+Кажи: 5 сервиси + `web`, `postgres`, `rabbitmq`, `notification`, и **`mockpay`** (надворешен платежен провајдер,
+`:3060`); **две реплики** на `reservation`. Во RabbitMQ UI
 (Exchanges): `reservation.events`, `.retry`, `.dlx`; (Queues): по три опашки на потрошувач.
 
 ## 3. Среќна патека и saga (2 минути)
@@ -69,7 +70,14 @@ bash scripts/demo/happy-path.sh
 Очекувано: `PASS happy-path`. Покажи: резервација → `PENDING` → плаќање преку MockPay → `CONFIRMED`; три настани во
 outbox (`reservation.held`, `payment.succeeded`, `reservation.confirmed`) со **ист `correlationId`**; три известувања
 (`notification`) со истиот `correlationId`. Истото во прелистувач (по желба): Provider и Consumer профил, **Pay now**,
-MockPay, тост „платено“.
+MockPay форма (картичка `4242 4242 4242 4242`, било кој идeн рок и CVC; `4000 0000 0000 0002` е одбиена), тост „платено“.
+
+### 3a. MockPay dashboard (1 минута)
+
+Отвори `http://localhost:3060/dashboard` (се освежува на 2 s). Покажи ја сесијата на претходната резервација
+(`succeeded`), доставувањето `checkout.succeeded` со секој обид (статус `200`, латенција) и (по `late-payment`)
+враќањето. Кажи: MockPay е надворешна компанија; `payment` не го дели ни базата ни RabbitMQ со него, зборуваат само
+преку HTTP, а webhook-от е потпишан и се повторува додека `payment` не одговори со 2xx.
 
 ## 4. Двојна резервација (1 минута)
 
@@ -89,6 +97,16 @@ bash scripts/demo/payment-down.sh
 Очекувано: `payment.events: 0 -> 1 message(s) waiting` (порака чека во опашка, не се губи), рутата за плаќање `503`
 додека е паднат, по рестарт плаќањето се појавува и резервацијата станува `CONFIRMED`. Во RabbitMQ UI се гледа
 порака во `payment.events`.
+
+### 5a. Webhook со повторни обиди (2 минути)
+
+```bash
+bash scripts/demo/webhook-retry.sh
+```
+
+Очекувано: `PASS webhook-retry`. `payment` е запрен, плаќањето на MockPay успева, а `GET /demo/sessions/:id` (и
+dashboard-от) покажуваат неуспешни обиди; по старт на `payment` следниот обид добива `200` и резервацијата станува
+`CONFIRMED`. Во живо: стопирај `payment`, плати во прелистувач, гледај ги обидите на dashboard-от, стартувај `payment`.
 
 ## 6. Пад на `catalog` (1 минута)
 
@@ -112,6 +130,16 @@ scripts/dlq.sh list notification
 `x-death reason: rejected`; `dlq.sh list` ја прикажува пораката (id, тип, `correlationId`). Покажи ја во UI (Queues →
 `notification.events.dlq`). По демо, исчисти: `scripts/dlq.sh purge notification`.
 
+### 7a. Дупликат и неподреден webhook (1 минута)
+
+```bash
+bash scripts/demo/webhook-duplicate.sh
+```
+
+Очекувано: `PASS webhook-duplicate`. MockPay испраќа ист webhook двапати и застарен `checkout.failed` по успехот;
+логот на `payment` покажува `duplicate: already processed` и `ignored: payment ... is SUCCEEDED`, а плаќањето и
+ledger-от остануваат точни (`SUCCEEDED`, еден ред). Во прелистувач: „Demo controls“ на MockPay checkout страницата.
+
 ## 8. Резултати на бавните скрипти (1 минута)
 
 ```bash
@@ -119,7 +147,7 @@ cat /tmp/rd-demo-out/slow.txt
 ```
 
 Очекувано: `PASS expire` (второ резервирање на истиот термин `409`, потоа `EXPIRED`, `payment` `CANCELLED`, терминот пак
-слободен) и `PASS late-payment` (`payment.refunded {LATE_PAYMENT}`, ledger `PENDING`, `SUCCEEDED`, `REFUNDED`).
+слободен) и `PASS late-payment` (`payment.refunded {LATE_PAYMENT}`, ledger `PENDING`, `SUCCEEDED`, `REFUNDED`, `provider_refund` `SUCCEEDED`; враќањето се гледа и на MockPay dashboard).
 
 ## 9. Мерења (1 минута)
 

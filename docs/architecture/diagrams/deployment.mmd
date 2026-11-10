@@ -8,6 +8,7 @@ flowchart TB
       re["reservation (2 реплики)<br/>:3030 / 50053"]
       pa["payment :3040 / 50054"]
       no["notification :3050"]
+      mp["mockpay :3060<br/>(надворешен систем)"]
       pg[("postgres:16-alpine<br/>5433:5432<br/>volume pgdata")]
       mq[("rabbitmq:4-management<br/>5672, 15672<br/>volume rabbitdata")]
       mig["svc-migrate<br/>(еднократно, prisma migrate deploy)"]
@@ -15,12 +16,14 @@ flowchart TB
   end
   user["Прелистувач"] --> web
   user --> gw
-  user --> pa
+  user --> mp
   web --> gw
   gw --> au
   gw --> ca
   gw --> re
   gw --> pa
+  pa --> mp
+  mp --> pa
   re --> ca
   au --> ca
   au --> pg

@@ -5,12 +5,14 @@ sequenceDiagram
   participant MQ as RabbitMQ
   participant RS as reservation
   Note over RS: резервација EXPIRED
-  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
+  MP->>PY: POST /webhooks/mockpay (checkout.succeeded, потпис)
   Note over PY: payment PENDING → SUCCEEDED, ledger SUCCEEDED,<br/>outbox payment.succeeded
   PY-)MQ: payment.succeeded
   MQ-)RS: payment.succeeded
   Note over RS: статусот е EXPIRED, нема промена,<br/>outbox payment.refund_requested (LATE_PAYMENT)
   RS-)MQ: payment.refund_requested
   MQ-)PY: payment.refund_requested
-  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  Note over PY: SUCCEEDED → REFUNDED, ledger REFUNDED,<br/>provider_refund PENDING, outbox payment.refunded (LATE_PAYMENT)
   PY-)MQ: payment.refunded
+  PY->>MP: RefundWorker: POST /v1/refunds, потоа webhook refund.succeeded
+  Note over PY: provider_refund SUBMITTED → SUCCEEDED

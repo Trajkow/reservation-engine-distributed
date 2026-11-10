@@ -7,6 +7,10 @@ sequenceDiagram
   RS-)MQ: reservation.expired
   MQ-)PY: reservation.expired
   Note over PY: payment PENDING → CANCELLED (checkout затворен)
-  MP->>PY: POST /webhooks/mockpay (outcome=succeeded, HMAC)
-  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
+  MP->>PY: POST /webhooks/mockpay (checkout.succeeded, потпис)
+  Note over PY: една трансакција: ledger SUCCEEDED + ledger REFUNDED,<br/>provider_refund PENDING, статусот на payment останува CANCELLED,<br/>outbox payment.refunded (LATE_PAYMENT)
   PY-)MQ: payment.refunded
+  PY->>MP: RefundWorker: POST /v1/refunds (Idempotency-Key = provider_refund.id)
+  Note over PY: provider_refund SUBMITTED
+  MP->>PY: webhook refund.succeeded (~1 s)
+  Note over PY: provider_refund SUCCEEDED

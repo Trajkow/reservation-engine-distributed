@@ -1,0 +1,28 @@
+sequenceDiagram
+  autonumber
+  actor C as Клиент
+  participant MP as MockPay (надворешен)
+  participant PY as payment
+  participant MQ as RabbitMQ
+  participant RS as reservation
+  C->>MP: картичка 4242…, Pay
+  MP-->>C: 303 кон successUrl
+  Note over MP: checkout.succeeded (id evt_1) оди во опашка за доставување
+  MP->>PY: POST /webhooks/mockpay
+  Note over PY: payment е недостапен
+  PY--xMP: грешка на врска / не-2xx
+  Note over MP: обид 1 неуспешен, чека 2 s
+  MP->>PY: повторен обид (ист evt_1, нов потпис)
+  PY--xMP: не-2xx
+  Note over MP: обид 2 неуспешен, чека 5 s (потоа 10, 30, 60 s… до 15 min)
+  Note over PY: payment повторно работи
+  MP->>PY: повторен обид (ист evt_1)
+  Note over PY: една трансакција: webhook_event(evt_1),<br/>payment SUCCEEDED, ledger SUCCEEDED, outbox payment.succeeded
+  PY-->>MP: 200 (по commit)
+  PY-)MQ: payment.succeeded
+  MQ-)RS: payment.succeeded
+  Note over RS: PENDING → CONFIRMED
+  MP->>PY: дупликат на evt_1 (контрола „испрати двапати“)
+  Note over PY: webhook_event веќе постои → 200 duplicate, без ефект
+  MP->>PY: застарен checkout.failed (createdAt порано), испратен по успехот
+  Note over PY: payment е SUCCEEDED → 200 ignored, без ефект

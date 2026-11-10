@@ -8,9 +8,10 @@ flowchart TB
     auth["auth<br/>HTTP :3010, gRPC :50051"]
     catalog["catalog<br/>HTTP :3020, gRPC :50052"]
     reservation["reservation (2 реплики)<br/>HTTP :3030, gRPC :50053"]
-    payment["payment<br/>HTTP :3040, gRPC :50054<br/>+ MockPay"]
+    payment["payment<br/>HTTP :3040, gRPC :50054<br/>PaymentProvider адаптер"]
     notification["notification<br/>HTTP :3050"]
   end
+  mockpay["mockpay (надворешен систем)<br/>HTTP :3060, состојба во меморија"]
   mq[("RabbitMQ<br/>exchange reservation.events")]
   subgraph pg["PostgreSQL 16 (една инстанца, :5433 на хост)"]
     authdb[("auth_db")]
@@ -37,4 +38,6 @@ flowchart TB
   reservation <-.->|"reservation.* / payment.*"| mq
   payment <-.->|"payment.* / reservation.*"| mq
   mq -.->|"сите настани"| notification
-  browser -->|"checkout страница"| payment
+  payment -->|"HTTP: сесии и враќања (Bearer)"| mockpay
+  mockpay -->|"HTTP: потпишан webhook, со повторни обиди"| payment
+  browser -->|"checkout страница и dashboard"| mockpay
