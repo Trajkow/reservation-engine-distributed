@@ -192,7 +192,7 @@ title: Дистрибуиран систем за онлајн резервац�
 
 ## 11. Имплементирано наспроти планирано
 
-- Имплементирано: сите 6 сервиси, saga, outbox, DLQ + алатки, refund (3 патеки), реплики, `notification`, 8 демо-скрипти, Playwright паритет (29 поминати).
+- Имплементирано: сите 6 сервиси, saga, outbox, DLQ + алатки, refund (3 патеки), реплики, `notification`, MockPay како посебен провајдер, 10 демо-скрипти, Playwright паритет (29 поминати).
 - Не е имплементирано: read model на `catalog` во `reservation`, Consul, Stripe test режим, Debezium/CDC, Kafka.
 - Ограничувања: еден хост, една PostgreSQL инстанца, доверба во метаподатоци (без mTLS), лимити во меморија.
 
@@ -211,6 +211,6 @@ title: Дистрибуиран систем за онлајн резервац�
 
 ## Прашања
 
-Код и документација: `reservation-engine-distributed`, таг `v1.0`
+Код и документација: `reservation-engine-distributed`, таг `v1.1-mockpay`
 
 `docs/architecture/arhitektura.md` · `docs/presentation/demo-runbook.md` · `scripts/demo/README.md`
