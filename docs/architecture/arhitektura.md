@@ -1,6 +1,6 @@
 # Дистрибуиран систем за онлајн резервации на термини: архитектура
 
-*Студент: [Име Презиме, индекс] · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: финална (D8)*
+*Студент: Глигорчо Трајков · Предмет: Дистрибуирани системи · Фаза 2: архитектура · Верзија: 1.1 (декември 2026)*
 
 > **Статус на документот.** Финална верзија (D8), усогласена со имплементираниот систем. Контрактите се преземени
 > од вистинските датотеки во репозиториумот: `.proto` извадоците од `packages/proto` (целите датотеки се во
@@ -2629,31 +2629,27 @@ reservation_owner super=false bypassrls=false
 Десет бази (`<svc>_db` и `<svc>_test` за пет сервиса) и десет улоги; ниту една нема `SUPERUSER` или `BYPASSRLS`
 (`pg_database_owner` е вградена улога на PostgreSQL).
 
-#### Слики на екран (ги прикачува студентот)
+#### Слики на екран од инсталираниот систем
 
-> **За студентот:** четирите слики подолу не можат да се генерираат автоматски. Снимете ги на работна состојба
-> (`pnpm infra:up`) и ставете ги како PNG во `docs/architecture/diagrams/` со наведените имиња. Додека ги нема,
-> линковите се прекинати.
+Снимени на работна состојба (`pnpm infra:up`, RabbitMQ 4.4.0, PostgreSQL 16).
 
-1. **RabbitMQ, Exchanges.** Отворете `http://localhost:15672`, најава `rd` / `rd`, таб **Exchanges**. Треба да се
-   гледаат `reservation.events`, `reservation.events.dlx` и `reservation.events.retry` (тип `topic`, `D`). Име:
-   `rabbitmq-ui.png`.
+1. **RabbitMQ, Exchanges.** `http://localhost:15672`, најава `rd` / `rd`, таб **Exchanges**: `reservation.events`,
+   `reservation.events.dlx` и `reservation.events.retry` (тип `topic`, `D` = durable).
 
    ![RabbitMQ UI: Exchanges](diagrams/rabbitmq-ui.png)
 
-2. **RabbitMQ, Queues.** Исто место, таб **Queues**. Треба да се гледаат 12 опашки (`catalog`, `reservation`,
-   `payment`, `notification`, секоја со `.events`, `.events.retry`, `.events.dlq`). Име: `rabbitmq-ui-queues.png`.
+2. **RabbitMQ, Queues.** Таб **Queues**: 12 опашки (`catalog`, `reservation`,
+   `payment`, `notification`, секоја со `.events`, `.events.retry`, `.events.dlq`).
 
    ![RabbitMQ UI: Queues](diagrams/rabbitmq-ui-queues.png)
 
-3. **RabbitMQ, binding-и.** Таб **Exchanges**, кликнете на `reservation.events`, проширете **Bindings**. Треба да се
-   гледаат опашките `reservation.events`, `payment.events`, `notification.events` со routing key-евите од 6.2. Име:
-   `rabbitmq-ui-bindings.png`.
+3. **RabbitMQ, binding-и.** Exchange `reservation.events`, дел **Bindings**: се
+   гледаат опашките `reservation.events`, `payment.events`, `notification.events` со routing key-евите од 6.2.
 
    ![RabbitMQ UI: Bindings](diagrams/rabbitmq-ui-bindings.png)
 
-4. **Docker Compose.** Во терминал, од коренот на репозиториумот: `docker compose -f infra/docker-compose.yml ps`;
-   снимете го излезот со двата `healthy` контејнера. Име: `docker-compose-ps.png`.
+4. **Docker Compose.** `docker compose -f infra/docker-compose.yml ps` од коренот на репозиториумот: двата
+   контејнери (PostgreSQL и RabbitMQ) се `healthy`.
 
    ![docker compose ps](diagrams/docker-compose-ps.png)
 

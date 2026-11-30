@@ -14,13 +14,13 @@ title: Дистрибуиран систем за онлајн резервац�
 
 # Дистрибуиран систем за онлајн резервации на термини
 
-Предмет: Дистрибуирани системи · Финална презентација
+Предмет: Дистрибуирани системи · Фаза 2: архитектура на системот
 
-Студент: **[Име Презиме, индекс]**
+Студент: **Глигорчо Трајков**
 
-Код: `reservation-engine-distributed` (таг `v1.0`) · Документ: `docs/architecture/arhitektura.md`
+Код: `reservation-engine-distributed` (таг `v1.1-mockpay`) · Документ: `docs/architecture/arhitektura.md`
 
-<!-- Една реченица: монолит за резервации, разделен на шест сервиси со асинхрони настани, saga и доказани отказни сценарија. -->
+<!-- Една реченица: монолит за резервации, разделен на седум сервиси (плус MockPay како надворешен провајдер) со асинхрони настани, saga и доказани отказни сценарија. -->
 
 ---
 
@@ -49,6 +49,7 @@ title: Дистрибуиран систем за онлајн резервац�
    reservation ──gRPC GetBookingContext──► catalog
    auth ──gRPC CreateProvider──► catalog
    auth / reservation / payment ──outbox──► RabbitMQ (reservation.events) ──► потрошувачи
+   payment ──HTTP──► MockPay :3060 ──потпишан webhook──► payment
 ```
 
 - Единствен влез: `gateway` (REST како монолитот → gRPC).
