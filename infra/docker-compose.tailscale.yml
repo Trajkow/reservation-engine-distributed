@@ -1,0 +1,18 @@
+# Overlay for using the app from another device on the tailnet (e.g. a tablet):
+#   docker compose -f infra/docker-compose.yml -f infra/docker-compose.tailscale.yml --profile app up -d
+# The browser-facing URLs point at this machine's Tailscale address instead of localhost; localhost keeps working for
+# sign-in, but MockPay's checkout page and its redirect back use the Tailscale address.
+# TS_HOST defaults to the Tailscale IPv4 of your-machine; override with TS_HOST=<ip-or-name>.
+services:
+  auth:
+    environment:
+      FRONTEND_ORIGIN: 'http://localhost:3001,http://${TS_HOST:-your-tailscale-ip}:3001'
+  gateway:
+    environment:
+      FRONTEND_ORIGIN: 'http://localhost:3001,http://${TS_HOST:-your-tailscale-ip}:3001'
+  payment:
+    environment:
+      WEB_PUBLIC_URL: 'http://${TS_HOST:-your-tailscale-ip}:3001'
+  mockpay:
+    environment:
+      MOCKPAY_PUBLIC_URL: 'http://${TS_HOST:-your-tailscale-ip}:3060'
