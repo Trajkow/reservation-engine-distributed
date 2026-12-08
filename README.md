@@ -137,7 +137,7 @@ apps/        auth, catalog, reservation, payment, notification, gateway, web, mo
 packages/    proto (gRPC contracts), contracts (event schemas, zod), service-kit (outbox, consumers, gRPC, logging)
 infra/       docker-compose.yml, Postgres roles and databases, RabbitMQ topology
 scripts/     smoke test, demos, DLQ tool, benchmarks
-docs/        architecture (Macedonian), presentation, course submissions, plans per phase
+docs/        architecture (Macedonian), presentation
 ```
 
 ## Project status
