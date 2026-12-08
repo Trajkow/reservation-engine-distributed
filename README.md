@@ -86,6 +86,11 @@ pnpm stack:logs        # follow the logs
 pnpm stack:down        # stop, keeps the data
 ```
 
+## Security note
+
+Every password, API key and secret in `.env.compose`, `.env.example` and `infra/` is a local development value. The
+Compose stack publishes its ports on all interfaces and is meant for local demos only, never for a public server.
+
 ## Demos
 
 One script per distributed-systems property; each ends with `PASS` or `FAIL`.
@@ -144,5 +149,9 @@ docs/        architecture (Macedonian), presentation, course submissions, plans 
 | `v1.0` | Final architecture document, presentation, runbook |
 | `v1.1-mockpay` | MockPay as a separate payment provider with signed webhooks and refund workers |
 
-Planned, not built: Stripe test mode as a second provider ([plan](docs/plans/d9b-stripe-provider.md)), database
-replication on separate disks and multi-region deployment. Phase plans: [docs/plans/README.md](docs/plans/README.md).
+Planned, not built: Stripe test mode as a second provider, database
+replication on separate disks and multi-region deployment.
+
+## License
+
+MIT, see [LICENSE](LICENSE).

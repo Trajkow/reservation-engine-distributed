@@ -46,7 +46,7 @@ const refundData = z.object({refundId: z.string().min(1), sessionId: z.string().
 
 /**
  * Client of the MockPay HTTP API (`apps/mockpay`) and verifier of its webhooks. The wire contract is documented in
- * docs/plans/d9a-mockpay-provider.md ("Contract between payment and MockPay").
+ * docs/architecture/arhitektura.md section 4.5 (MockPay as an external system).
  */
 export class MockPayProvider implements PaymentProvider {
   readonly name = 'mockpay' as const;

@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
 import {z} from 'zod';
 
-// ---- routing keys (docs/plan.md §4)
+// ---- routing keys (docs/architecture/arhitektura.md §6.2-6.3, docs/architecture/event-catalog.md)
 
 export const RoutingKey = {
   AccountOnboarded: 'account.onboarded',

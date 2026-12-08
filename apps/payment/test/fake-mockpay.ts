@@ -8,7 +8,7 @@ type Refund = {id: string; body: any};
 const id = (prefix: string) => `${prefix}_${randomBytes(18).toString('base64url')}`;
 
 /**
- * A stand-in for the MockPay HTTP API (the contract in docs/plans/d9a-mockpay-provider.md): Bearer key, required
+ * A stand-in for the MockPay HTTP API (the contract in docs/architecture/arhitektura.md section 4.5): Bearer key, required
  * Idempotency-Key, replay returns the same object with 200. `down` makes every call answer 503.
  */
 export class FakeMockPay {

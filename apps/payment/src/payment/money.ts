@@ -13,7 +13,7 @@ export function fromCents(cents: bigint): string {
   return `${cents / 100n}.${(cents % 100n).toString().padStart(2, '0')}`;
 }
 
-/** `service_cost = amount - platform_fee` (docs/plan.md section 3). The fee can never exceed the amount. */
+/** `service_cost = amount - platform_fee` (docs/architecture/arhitektura.md sections 5.3 and 7.3). The fee can never exceed the amount. */
 export function serviceCost(amount: string, platformFee: string): string {
   const cost = toCents(amount) - toCents(platformFee);
   if (cost < 0n) throw new RangeError('platform fee exceeds the amount');
